@@ -346,14 +346,52 @@ public final class PlayerEventHandler {
     private static Vec3 findSafeGroundOutsidePortal(ServerLevel level, BlockPos portalPos) {
         for (Direction direction : Direction.Plane.HORIZONTAL) {
             BlockPos candidate = portalPos.relative(direction);
-            if (level.getBlockState(candidate).is(Blocks.NETHER_PORTAL)) {
-                continue;
-            }
-            if (!level.getBlockState(candidate).blocksMotion() && !level.getBlockState(candidate.above()).blocksMotion()) {
+            if (isSafeStandingSpot(level, candidate)) {
                 return Vec3.atBottomCenterOf(candidate);
             }
         }
         return null;
+    }
+
+    /**
+     * A sturdy, non-hazardous top face directly below for actual standing
+     * support, plus a real collision check against the player's own
+     * bounding box for feet/head clearance -- two per-block
+     * {@code blocksMotion()} checks (a prior version of this check) is too
+     * coarse on both ends: it would accept an open ledge with no floor at
+     * all (a fall), a lava/fire block at any of the three positions (not
+     * itself solid, so it passes blocksMotion() too), or a block whose
+     * actual collision shape only partially fills the space (e.g. a fence,
+     * which blocksMotion() reports as fully solid despite its own hitbox
+     * not spanning the whole block -- a real {@link Level#noCollision}
+     * check against the player's own box is what actually answers "does
+     * this fit", not an approximation of one block's state). It would also
+     * accept a feet/head position that happens to BE a NETHER_PORTAL block
+     * (portals have no collision, so blocksMotion() is false there too) --
+     * explicitly excluded here since standing with your head inside the
+     * portal's own trigger volume isn't "outside" it.
+     */
+    private static boolean isSafeStandingSpot(ServerLevel level, BlockPos feet) {
+        BlockPos head = feet.above();
+        BlockPos floor = feet.below();
+        if (isHazardous(level, feet) || isHazardous(level, head) || isHazardous(level, floor)) {
+            return false;
+        }
+        if (level.getBlockState(feet).is(Blocks.NETHER_PORTAL) || level.getBlockState(head).is(Blocks.NETHER_PORTAL)) {
+            return false;
+        }
+        if (!level.getBlockState(floor).isFaceSturdy(level, floor, Direction.UP)) {
+            return false;
+        }
+        AABB standingBox = new AABB(
+                feet.getX() + 0.3, feet.getY(), feet.getZ() + 0.3,
+                feet.getX() + 0.7, feet.getY() + 1.8, feet.getZ() + 0.7);
+        return level.noCollision(standingBox);
+    }
+
+    private static boolean isHazardous(ServerLevel level, BlockPos pos) {
+        var state = level.getBlockState(pos);
+        return state.is(Blocks.LAVA) || state.is(Blocks.FIRE) || state.is(Blocks.SOUL_FIRE) || state.is(Blocks.MAGMA_BLOCK);
     }
 
     /** Same block scan as {@code Entity#checkInsideBlocks} (the real trigger for portal-block entry). */

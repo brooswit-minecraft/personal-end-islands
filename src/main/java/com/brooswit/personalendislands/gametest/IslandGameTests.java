@@ -493,11 +493,11 @@ public final class IslandGameTests {
         player.setRespawnPosition(Level.OVERWORLD, bedFoot, 0.0F, false, false);
 
         BlockPos earlierPortal = origin.offset(10, 0, 0);
-        overworld.setBlock(earlierPortal, Blocks.NETHER_PORTAL.defaultBlockState(), 2);
+        placePortalWithSafeFloorAllSides(overworld, earlierPortal);
         PlayerEventHandler.rememberLastPortal(player, earlierPortal);
 
         BlockPos latestPortal = origin.offset(20, 0, 0);
-        overworld.setBlock(latestPortal, Blocks.NETHER_PORTAL.defaultBlockState(), 2);
+        placePortalWithSafeFloorAllSides(overworld, latestPortal);
         PlayerEventHandler.rememberLastPortal(player, latestPortal);
 
         DimensionTransition dt = PlayerEventHandler.resolveFountainExit(player);
@@ -519,7 +519,7 @@ public final class IslandGameTests {
         // portal must resolve independently, unaffected by the first.
         ServerPlayer otherPlayer = newFakePlayer(overworld, "IslandTestFountainPriorityOther");
         BlockPos otherPortal = origin.offset(30, 0, 0);
-        overworld.setBlock(otherPortal, Blocks.NETHER_PORTAL.defaultBlockState(), 2);
+        placePortalWithSafeFloorAllSides(overworld, otherPortal);
         PlayerEventHandler.rememberLastPortal(otherPlayer, otherPortal);
         BlockPos otherLanded = BlockPos.containing(PlayerEventHandler.resolveFountainExit(otherPlayer).pos());
         if (otherLanded.distManhattan(otherPortal) > 2) {
@@ -527,6 +527,111 @@ public final class IslandGameTests {
         }
         if (otherLanded.distManhattan(latestPortal) < otherLanded.distManhattan(otherPortal)) {
             throw new GameTestAssertException("Second player's fountain exit leaked the first player's portal");
+        }
+
+        helper.succeed();
+    }
+
+    /** Solid ground under every horizontal neighbor, so any checked side is a safe landing spot. */
+    private static void placePortalWithSafeFloorAllSides(ServerLevel level, BlockPos portalPos) {
+        level.setBlock(portalPos, Blocks.NETHER_PORTAL.defaultBlockState(), 2);
+        for (Direction direction : Direction.Plane.HORIZONTAL) {
+            level.setBlock(portalPos.relative(direction).below(), Blocks.STONE.defaultBlockState(), 2);
+        }
+    }
+
+    /**
+     * Review finding (Jira 57290): the prior feet/head-occupancy-only check
+     * would wrongly accept a side with no floor (a fall) or with lava/fire
+     * at feet, head, or floor. Covers skipping past a hazardous first side
+     * to a safe alternate, and falling back to the bed when every side is
+     * unsafe.
+     */
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void fountainExitSkipsHazardousSideForSafeAlternateThenFallsBackWhenNoneSafe(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel();
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+
+        // Direction.Plane.HORIZONTAL checks NORTH first, then EAST -- make
+        // the NORTH side a lava-floored drop (no solid, non-hazardous
+        // floor) and leave EAST as the only genuinely safe side.
+        ServerPlayer hazardPlayer = newFakePlayer(overworld, "IslandTestFountainHazardSide");
+        BlockPos hazardPortal = origin.offset(0, 0, 60);
+        overworld.setBlock(hazardPortal, Blocks.NETHER_PORTAL.defaultBlockState(), 2);
+        overworld.setBlock(hazardPortal.north().below(), Blocks.LAVA.defaultBlockState(), 2);
+        overworld.setBlock(hazardPortal.east().below(), Blocks.STONE.defaultBlockState(), 2);
+        PlayerEventHandler.rememberLastPortal(hazardPlayer, hazardPortal);
+
+        DimensionTransition withHazard = PlayerEventHandler.resolveFountainExit(hazardPlayer);
+        BlockPos landedWithHazard = BlockPos.containing(withHazard.pos());
+        if (!landedWithHazard.equals(hazardPortal.east())) {
+            throw new GameTestAssertException(
+                    "Fountain exit did not skip the hazardous (lava-floored) NORTH side for the safe EAST alternate, landed at " + landedWithHazard);
+        }
+
+        // No side has a floor at all -- must fall back to the bed, not an
+        // unsafe side (and not stay stuck).
+        ServerPlayer noSafeSidePlayer = newFakePlayer(overworld, "IslandTestFountainNoSafeSide");
+        BlockPos bedFoot = origin.offset(0, 0, 70);
+        placeBed(overworld, bedFoot, Direction.NORTH);
+        noSafeSidePlayer.setRespawnPosition(Level.OVERWORLD, bedFoot, 0.0F, false, false);
+        BlockPos noFloorPortal = origin.offset(10, 0, 70);
+        overworld.setBlock(noFloorPortal, Blocks.NETHER_PORTAL.defaultBlockState(), 2);
+        // The "empty" template's own floor is otherwise solid under every
+        // position in its footprint (that ambient floor is exactly what
+        // makes earlierPortal/latestPortal/otherPortal above safe without
+        // any explicit floor placement) -- carve it away under all four
+        // neighbors so none of them is actually safe here.
+        for (Direction direction : Direction.Plane.HORIZONTAL) {
+            overworld.setBlock(noFloorPortal.relative(direction).below(), Blocks.AIR.defaultBlockState(), 2);
+        }
+        PlayerEventHandler.rememberLastPortal(noSafeSidePlayer, noFloorPortal);
+
+        DimensionTransition withNoSafeSide = PlayerEventHandler.resolveFountainExit(noSafeSidePlayer);
+        BlockPos landedWithNoSafeSide = BlockPos.containing(withNoSafeSide.pos());
+        if (landedWithNoSafeSide.distManhattan(bedFoot) > 2) {
+            throw new GameTestAssertException(
+                    "Portal with no safe side did not fall back to the bed, landed at " + landedWithNoSafeSide);
+        }
+
+        // NORTH side's "floor" is a fence: its real collision shape is 1.5
+        // blocks tall, protruding half a block above the block boundary
+        // and into the candidate standing position itself -- a
+        // floor.blocksMotion()-only check has no way to see that, since
+        // the fence lives at the floor position, not at the candidate
+        // (feet) position being tested. A real collision check against the
+        // player's own box is what actually catches this.
+        ServerPlayer fencePlayer = newFakePlayer(overworld, "IslandTestFountainFenceProtrudesIntoFeet");
+        BlockPos fencePortal = origin.offset(0, 0, 80);
+        overworld.setBlock(fencePortal, Blocks.NETHER_PORTAL.defaultBlockState(), 2);
+        overworld.setBlock(fencePortal.north().below(), Blocks.OAK_FENCE.defaultBlockState(), 2);
+        overworld.setBlock(fencePortal.east().below(), Blocks.STONE.defaultBlockState(), 2);
+        PlayerEventHandler.rememberLastPortal(fencePlayer, fencePortal);
+
+        DimensionTransition withFence = PlayerEventHandler.resolveFountainExit(fencePlayer);
+        BlockPos landedWithFence = BlockPos.containing(withFence.pos());
+        if (!landedWithFence.equals(fencePortal.east())) {
+            throw new GameTestAssertException(
+                    "Fountain exit did not skip the fence-protruding NORTH side for the safe EAST alternate, landed at " + landedWithFence);
+        }
+
+        // NORTH side's feet position is clear, but its head position is a
+        // second NETHER_PORTAL block (an irregular/taller frame) -- must
+        // not be treated as "outside the portal" just because feet-level
+        // occupancy alone looks clear.
+        ServerPlayer tallPortalPlayer = newFakePlayer(overworld, "IslandTestFountainPortalAtHeadHeight");
+        BlockPos tallPortal = origin.offset(0, 0, 90);
+        overworld.setBlock(tallPortal, Blocks.NETHER_PORTAL.defaultBlockState(), 2);
+        overworld.setBlock(tallPortal.north().above(), Blocks.NETHER_PORTAL.defaultBlockState(), 2);
+        overworld.setBlock(tallPortal.north().below(), Blocks.STONE.defaultBlockState(), 2);
+        overworld.setBlock(tallPortal.east().below(), Blocks.STONE.defaultBlockState(), 2);
+        PlayerEventHandler.rememberLastPortal(tallPortalPlayer, tallPortal);
+
+        DimensionTransition withTallPortal = PlayerEventHandler.resolveFountainExit(tallPortalPlayer);
+        BlockPos landedWithTallPortal = BlockPos.containing(withTallPortal.pos());
+        if (!landedWithTallPortal.equals(tallPortal.east())) {
+            throw new GameTestAssertException(
+                    "Fountain exit did not skip the NORTH side whose head overlaps a portal block for the safe EAST alternate, landed at " + landedWithTallPortal);
         }
 
         helper.succeed();
