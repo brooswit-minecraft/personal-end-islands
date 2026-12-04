@@ -7,6 +7,7 @@ import com.brooswit.personalendislands.PlayerEventHandler;
 import com.mojang.authlib.GameProfile;
 import dev.galacticraft.dynamicdimensions.api.DynamicDimensionRegistry;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestAssertException;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -59,7 +60,11 @@ public final class IslandGameTests {
     }
 
     private static ServerPlayer newFakePlayer(ServerLevel level, String name) {
-        return FakePlayerFactory.get(level, new GameProfile(UUID.randomUUID(), name));
+        return newFakePlayer(level, name, UUID.randomUUID());
+    }
+
+    private static ServerPlayer newFakePlayer(ServerLevel level, String name, UUID id) {
+        return FakePlayerFactory.get(level, new GameProfile(id, name));
     }
 
     /**
@@ -584,6 +589,133 @@ public final class IslandGameTests {
         }
 
         helper.succeed();
+    }
+
+    /**
+     * Review finding (Jira 57305): persistence across a restart was never
+     * actually exercised -- every other fountain test reuses the same live
+     * {@code ServerPlayer} object for the whole test. The class doc's own
+     * reasoning for storing this under {@link Player#PERSISTED_NBT_TAG}
+     * (survives a save/load cycle, unlike an in-memory map) is only true
+     * if that NBT subtree actually round-trips onto a brand-new player
+     * entity -- so this captures exactly that subtree from one player,
+     * applies it to a second, unrelated player object with the same
+     * UUID (standing in for the same player reconnecting after a real
+     * restart), and checks the remembered portal is still there.
+     */
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void fountainLastPortalSurvivesSimulatedRestart(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel();
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        UUID playerId = UUID.randomUUID();
+
+        ServerPlayer beforeRestart = newFakePlayer(overworld, "IslandTestRestartPortalBefore", playerId);
+        BlockPos portal = origin.offset(0, 0, 100);
+        placePortalWithSafeFloorAllSides(overworld, portal);
+        PlayerEventHandler.rememberLastPortal(beforeRestart, portal);
+
+        CompoundTag persistedAcrossRestart = beforeRestart.getPersistentData().getCompound(Player.PERSISTED_NBT_TAG).copy();
+
+        ServerPlayer afterRestart = newFakePlayer(overworld, "IslandTestRestartPortalAfter", playerId);
+        afterRestart.getPersistentData().put(Player.PERSISTED_NBT_TAG, persistedAcrossRestart);
+
+        DimensionTransition dt = PlayerEventHandler.resolveFountainExit(afterRestart);
+        BlockPos landed = BlockPos.containing(dt.pos());
+        if (landed.distManhattan(portal) > 2) {
+            throw new GameTestAssertException(
+                    "Remembered portal did not survive a simulated restart (persisted NBT reapplied to a new player entity, same UUID), landed at " + landed);
+        }
+
+        helper.succeed();
+    }
+
+    /**
+     * Review finding (Jira 57305): a Y&lt;0 entry or a failed (Y&gt;=0 but
+     * exception-throwing, per the class doc's FakePlayer limitation) entry
+     * attempt must leave the previously saved return portal exactly as it
+     * was -- never asserted anywhere else in this fixture, which only
+     * checks the NEW attempt's own effect, not that an OLDER saved value
+     * survives an attempt that should not touch it.
+     */
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void fountainLastPortalNotOverwrittenByYBelowZeroOrFailedEntry(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel();
+        MinecraftServer server = overworld.getServer();
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ServerPlayer player = newFakePlayer(overworld, "IslandTestPortalNonOverwrite");
+
+        BlockPos originalPortal = origin.offset(0, 0, 110);
+        placePortalWithSafeFloorAllSides(overworld, originalPortal);
+        PlayerEventHandler.rememberLastPortal(player, originalPortal);
+
+        // Literal world Y (not origin-relative), same convention as
+        // netherPortalYBoundaryDecidesRedirect -- below the real Y=0
+        // boundary the guard returns before ever reaching
+        // rememberLastPortal, so the ORIGINAL saved portal must be exactly
+        // what is still used.
+        BlockPos belowZeroPortal = new BlockPos(origin.getX(), -10, origin.getZ() + 200);
+        overworld.setBlock(belowZeroPortal, Blocks.NETHER_PORTAL.defaultBlockState(), 2);
+        player.moveTo(belowZeroPortal.getX() + 0.5, belowZeroPortal.getY(), belowZeroPortal.getZ() + 0.5, player.getYRot(), player.getXRot());
+        try {
+            NeoForge.EVENT_BUS.post(new PlayerTickEvent.Pre(player));
+        } catch (RuntimeException unexpectedForYBelowZero) {
+            throw new GameTestAssertException(
+                    "A Y<0 portal entry should return before attempting a redirect at all: " + unexpectedForYBelowZero);
+        }
+        BlockPos landedAfterBelowZero = BlockPos.containing(PlayerEventHandler.resolveFountainExit(player).pos());
+        if (landedAfterBelowZero.distManhattan(originalPortal) > 2) {
+            throw new GameTestAssertException("A Y<0 portal entry overwrote the saved return portal, landed at " + landedAfterBelowZero);
+        }
+
+        // A Y>=0 attempt at a DIFFERENT portal that fails (the known
+        // FakePlayer/changeDimension limitation) must also leave the
+        // original saved portal alone: rememberLastPortal only runs after
+        // changeDimension returns non-null, so the thrown exception here
+        // means it never ran. Pre-create this player's own island and let
+        // it commit for a tick first (loadDynamicDimension's own contract
+        // -- see netherPortalInOverworldTargetsOwnIsland above) so the
+        // redirect actually reaches changeDimension and hits that
+        // documented limitation, instead of ensureIslandLoaded silently
+        // returning null on a same-tick, not-yet-committed first-ever
+        // island and short-circuiting before any redirect is attempted.
+        var islandKey = IslandIds.dimensionKey(player.getUUID());
+        ServerLevel vanillaEnd = server.getLevel(Level.END);
+        ServerLevel island = DynamicDimensionRegistry.from(server)
+                .loadDynamicDimension(islandKey.location(), vanillaEnd.getChunkSource().getGenerator(),
+                        PlayerEventHandler.cloneEndDimensionType(vanillaEnd.dimensionType()));
+        if (island == null) {
+            throw new GameTestAssertException("Could not pre-create this player's island for the test");
+        }
+
+        // Literal world Y=0 (not origin-relative): origin.getY() here is
+        // the GameTest structure's own placement height, which is NOT
+        // guaranteed to be >= 0 (observed around -60 in this environment)
+        // -- origin.offset(_, 0, _) would silently retrigger the SAME Y<0
+        // guard as belowZeroPortal above instead of exercising this
+        // sub-case at all, exactly as it did before this fix (the guard
+        // returned early, no exception, and the "must throw" assertion
+        // below caught that as a failure).
+        BlockPos failedEntryPortal = new BlockPos(origin.getX() + 20, 0, origin.getZ() + 110);
+        placePortalWithSafeFloorAllSides(overworld, failedEntryPortal);
+        player.moveTo(failedEntryPortal.getX() + 0.5, failedEntryPortal.getY(), failedEntryPortal.getZ() + 0.5, player.getYRot(), player.getXRot());
+
+        helper.runAfterDelay(2, () -> {
+            boolean threw = false;
+            try {
+                NeoForge.EVENT_BUS.post(new PlayerTickEvent.Pre(player));
+            } catch (RuntimeException expectedFakePlayerLimitation) {
+                threw = true;
+            }
+            if (!threw) {
+                throw new GameTestAssertException(
+                        "Expected the known FakePlayer/changeDimension limitation to throw for this Y>=0 entry -- a real success needs separate non-overwrite coverage");
+            }
+            BlockPos landedAfterFailedEntry = BlockPos.containing(PlayerEventHandler.resolveFountainExit(player).pos());
+            if (landedAfterFailedEntry.distManhattan(originalPortal) > 2) {
+                throw new GameTestAssertException("A failed Y>=0 portal entry overwrote the saved return portal, landed at " + landedAfterFailedEntry);
+            }
+            helper.succeed();
+        });
     }
 
     /**
