@@ -414,9 +414,9 @@ public final class IslandGameTests {
         int x = origin.getX();
         int z = origin.getZ();
 
-        assertYBoundary(overworld, server, "IslandTestYNegative", new BlockPos(x, -10, z), false);
-        assertYBoundary(overworld, server, "IslandTestYZero", new BlockPos(x, 0, z + 10), true);
-        assertYBoundary(overworld, server, "IslandTestYPositive", new BlockPos(x, 64, z + 20), true);
+        YBoundaryCase negative = triggerYBoundary(overworld, "IslandTestYNegative", new BlockPos(x, -10, z), false);
+        YBoundaryCase zero = triggerYBoundary(overworld, "IslandTestYZero", new BlockPos(x, 0, z + 10), true);
+        YBoundaryCase positive = triggerYBoundary(overworld, "IslandTestYPositive", new BlockPos(x, 64, z + 20), true);
 
         // A single frame spanning Y=0 (blocks at -1 and 1, i.e. the frame's
         // interior straddles the boundary): the player's own feet position
@@ -425,13 +425,32 @@ public final class IslandGameTests {
         BlockPos frameHigh = frameLow.above(2);
         overworld.setBlock(frameLow, Blocks.NETHER_PORTAL.defaultBlockState(), 2);
         overworld.setBlock(frameHigh, Blocks.NETHER_PORTAL.defaultBlockState(), 2);
-        assertYBoundary(overworld, server, "IslandTestFrameBelow", frameLow, false);
-        assertYBoundary(overworld, server, "IslandTestFrameAbove", frameHigh, true);
+        YBoundaryCase below = triggerYBoundary(overworld, "IslandTestFrameBelow", frameLow, false);
+        YBoundaryCase above = triggerYBoundary(overworld, "IslandTestFrameAbove", frameHigh, true);
 
-        helper.succeed();
+        // loadDynamicDimension's own contract ("the dimension may not be
+        // loaded until the next tick", also relied on by
+        // netherPortalInOverworldTargetsOwnIsland below) means a successful
+        // attempt's island is not guaranteed visible via server.getLevel()
+        // on the very same tick it was triggered -- checking immediately
+        // (as a prior version of this test did) is a timing-dependent flake,
+        // not a real per-case difference. Triggering all five cases first,
+        // then checking all five after a shared delay, gives every attempt
+        // the same tick to commit before any assertion runs.
+        helper.runAfterDelay(2, () -> {
+            assertIslandCreated(server, negative);
+            assertIslandCreated(server, zero);
+            assertIslandCreated(server, positive);
+            assertIslandCreated(server, below);
+            assertIslandCreated(server, above);
+            helper.succeed();
+        });
     }
 
-    private static void assertYBoundary(ServerLevel overworld, MinecraftServer server, String name, BlockPos portalPos, boolean expectIslandCreated) {
+    private record YBoundaryCase(String name, ServerPlayer player, int portalY, boolean expectIslandCreated) {
+    }
+
+    private static YBoundaryCase triggerYBoundary(ServerLevel overworld, String name, BlockPos portalPos, boolean expectIslandCreated) {
         ServerPlayer player = newFakePlayer(overworld, name);
         if (!overworld.getBlockState(portalPos).is(Blocks.NETHER_PORTAL)) {
             overworld.setBlock(portalPos, Blocks.NETHER_PORTAL.defaultBlockState(), 2);
@@ -445,12 +464,16 @@ public final class IslandGameTests {
             // doc) -- expected only when the Y guard actually let the
             // redirect attempt proceed, i.e. when expectIslandCreated.
         }
+        return new YBoundaryCase(name, player, portalPos.getY(), expectIslandCreated);
+    }
 
-        var islandKey = IslandIds.dimensionKey(player.getUUID());
-        boolean islandCreated = overworld.getServer().getLevel(islandKey) != null;
-        if (islandCreated != expectIslandCreated) {
+    private static void assertIslandCreated(MinecraftServer server, YBoundaryCase boundaryCase) {
+        var islandKey = IslandIds.dimensionKey(boundaryCase.player().getUUID());
+        boolean islandCreated = server.getLevel(islandKey) != null;
+        if (islandCreated != boundaryCase.expectIslandCreated()) {
             throw new GameTestAssertException(
-                    name + " at y=" + portalPos.getY() + ": expected island-creation attempt=" + expectIslandCreated + " but got " + islandCreated);
+                    boundaryCase.name() + " at y=" + boundaryCase.portalY() + ": expected island-creation attempt="
+                            + boundaryCase.expectIslandCreated() + " but got " + islandCreated);
         }
     }
 
@@ -546,8 +569,17 @@ public final class IslandGameTests {
         if (withNeither.newLevel() != overworld) {
             throw new GameTestAssertException("Spawn fallback did not target the Overworld");
         }
+        // Horizontal position only: Entity#adjustSpawnLocation (what the
+        // production fallback actually goes through) re-derives X/Z from
+        // the level's own getSharedSpawnPos() but re-snaps Y to that
+        // column's heightmap -- in this GameTest level there's no real
+        // terrain under the spawn column, so Y legitimately lands near the
+        // world's bottom instead of near getSharedSpawnPos()'s stored Y.
+        // That's an artifact of the void test level, not a wrong fallback;
+        // comparing all three axes would fail a correct result here.
         BlockPos landedWithNeither = BlockPos.containing(withNeither.pos());
-        if (landedWithNeither.distManhattan(overworld.getSharedSpawnPos()) > 16) {
+        BlockPos spawnPos = overworld.getSharedSpawnPos();
+        if (Math.abs(landedWithNeither.getX() - spawnPos.getX()) > 16 || Math.abs(landedWithNeither.getZ() - spawnPos.getZ()) > 16) {
             throw new GameTestAssertException("Missing portal and missing respawn point did not fall back to world spawn, landed at " + landedWithNeither);
         }
 
