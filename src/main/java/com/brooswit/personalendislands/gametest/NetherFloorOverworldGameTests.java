@@ -71,6 +71,17 @@ public final class NetherFloorOverworldGameTests {
     }
 
     /**
+     * Fluids (lava from vanilla Overworld's own lava-lake density field,
+     * water from aquifers -- both inherited unchanged in noise_router and
+     * not something this slice touched) can fill the new cavern network
+     * below Y=0 just like they would in vanilla caves. Neither is "air" nor
+     * a block this test should judge as a materials leak.
+     */
+    private static boolean isIgnorableFluid(BlockState state) {
+        return !state.getFluidState().isEmpty();
+    }
+
+    /**
      * Loads a real, throwaway dynamic dimension running our actual
      * registered generator, and forces the chunk at (x>>4, z>>4) to fully
      * generate (noise + surface rules + carvers) so block queries reflect
@@ -146,7 +157,7 @@ public final class NetherFloorOverworldGameTests {
                 boolean foundSolid = false;
                 for (int y = -1; y >= -63; y--) {
                     BlockState state = realBlockAt(level, x, y, z);
-                    if (state.isAir()) {
+                    if (state.isAir() || isIgnorableFluid(state)) {
                         continue;
                     }
                     foundSolid = true;
@@ -183,7 +194,7 @@ public final class NetherFloorOverworldGameTests {
         for (int x : new int[] {15, 16}) {
             for (int y = -1; y >= -63; y--) {
                 BlockState state = realBlockAt(level, x, y, 200);
-                if (!state.isAir() && !isAcceptableBelowZeroSolid(state)) {
+                if (!state.isAir() && !isIgnorableFluid(state) && !isAcceptableBelowZeroSolid(state)) {
                     throw new GameTestAssertException(
                             "Chunk-seam column x=" + x + " has a non-Nether-floor solid block below Y=0 at y=" + y + ": " + state);
                 }
@@ -236,6 +247,49 @@ public final class NetherFloorOverworldGameTests {
                     "Below-Y=0 solid/air shape matches vanilla minecraft:overworld in " + (sampleCount - differingCount) + "/" + sampleCount
                             + " sampled columns (only " + Math.round(differingFraction * 100) + "% differ) -- "
                             + "terrain geometry below Y=0 does not look meaningfully different from vanilla Overworld caves, only materials do");
+        }
+
+        helper.succeed();
+    }
+
+    /**
+     * Self-review follow-up (comment 57295): the first fix's
+     * {@code range_choice} input gradient (originally {@code from_y=-4,
+     * to_y=0, max_exclusive=0.5}) actually selected vanilla Overworld
+     * density at Y=-1 and Y=-2 -- both below Y=0, both still inside the
+     * gradient's blend zone where the interpolated value was &gt;= 0.5 --
+     * so the shape fix silently didn't apply at the two Y levels closest to
+     * the boundary. {@link #belowZeroTerrainShapeDiffersFromVanillaOverworldGeometry}
+     * only sampled Y=-40..-8 and could not have caught this. This test
+     * samples exactly Y=-1 and Y=-2 across many columns against the same
+     * pure-vanilla comparison generator.
+     */
+    @GameTest(template = "empty", timeoutTicks = 400)
+    public static void boundaryAdjacentYMinus1AndMinus2UseNetherShape(GameTestHelper helper) {
+        ServerLevel ours = loadTerrainTestDimension(helper.getLevel());
+        ServerLevel vanilla = loadVanillaOverworldTestDimension(helper.getLevel());
+
+        for (int y : new int[] {-1, -2}) {
+            int sampleCount = 0;
+            int differingCount = 0;
+            for (int x = 0; x < 128; x += 8) {
+                for (int z = 0; z < 128; z += 8) {
+                    boolean oursSolid = !realBlockAt(ours, x, y, z).isAir();
+                    boolean vanillaSolid = !realBlockAt(vanilla, x, y, z).isAir();
+                    sampleCount++;
+                    if (oursSolid != vanillaSolid) {
+                        differingCount++;
+                    }
+                }
+            }
+
+            double differingFraction = (double) differingCount / sampleCount;
+            if (differingFraction < 0.1) {
+                throw new GameTestAssertException(
+                        "At Y=" + y + ", solid/air matches vanilla minecraft:overworld in " + (sampleCount - differingCount) + "/" + sampleCount
+                                + " sampled columns (only " + Math.round(differingFraction * 100) + "% differ) -- "
+                                + "the Nether-shape density is not actually selected this close to the Y=0 boundary");
+            }
         }
 
         helper.succeed();

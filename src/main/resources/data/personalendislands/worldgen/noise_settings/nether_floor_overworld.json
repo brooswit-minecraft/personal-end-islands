@@ -32,60 +32,19 @@
       "input": {
         "type": "minecraft:y_clamped_gradient",
         "from_value": 0.0,
-        "from_y": -4,
+        "from_y": -1,
         "to_value": 1.0,
         "to_y": 0
       },
       "min_inclusive": -1000000.0,
-      "max_exclusive": 0.5,
+      "max_exclusive": 1.0,
       "when_in_range": {
-        "type": "minecraft:squeeze",
-        "argument": {
+        "type": "minecraft:add",
+        "argument1": 0.0,
+        "argument2": {
           "type": "minecraft:mul",
-          "argument1": 0.64,
-          "argument2": {
-            "type": "minecraft:interpolated",
-            "argument": {
-              "type": "minecraft:blend_density",
-              "argument": {
-                "type": "minecraft:add",
-                "argument1": 2.5,
-                "argument2": {
-                  "type": "minecraft:mul",
-                  "argument1": {
-                    "type": "minecraft:y_clamped_gradient",
-                    "from_value": 0.0,
-                    "from_y": -64,
-                    "to_value": 1.0,
-                    "to_y": -48
-                  },
-                  "argument2": {
-                    "type": "minecraft:add",
-                    "argument1": -2.5,
-                    "argument2": {
-                      "type": "minecraft:add",
-                      "argument1": 0.9375,
-                      "argument2": {
-                        "type": "minecraft:mul",
-                        "argument1": {
-                          "type": "minecraft:y_clamped_gradient",
-                          "from_value": 1.0,
-                          "from_y": -16,
-                          "to_value": 0.0,
-                          "to_y": 0
-                        },
-                        "argument2": {
-                          "type": "minecraft:add",
-                          "argument1": -0.9375,
-                          "argument2": "minecraft:nether/base_3d_noise"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
+          "argument1": 4.0,
+          "argument2": "minecraft:nether/base_3d_noise"
         }
       },
       "when_out_of_range": {
