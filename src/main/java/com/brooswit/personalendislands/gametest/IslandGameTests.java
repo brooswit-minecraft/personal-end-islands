@@ -18,9 +18,13 @@ import net.minecraft.world.entity.MobSpawnType;
 import net.minecraft.world.entity.animal.Cow;
 import net.minecraft.world.entity.monster.EnderMan;
 import net.minecraft.world.entity.monster.Slime;
+import net.minecraft.core.Direction;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.properties.BedPart;
+import net.minecraft.world.level.portal.DimensionTransition;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.common.util.FakePlayerFactory;
 import net.neoforged.neoforge.event.entity.EntityTravelToDimensionEvent;
@@ -384,5 +388,169 @@ public final class IslandGameTests {
             }
             helper.succeed();
         });
+    }
+
+    /**
+     * Doesn't need a dimension crossing to succeed: checks the real
+     * side effect of the redirect being attempted (the island dimension
+     * getting created by {@code ensureIslandLoaded}, which runs before the
+     * {@code changeDimension} call that needs a real client) rather than
+     * the crossing itself, so this actually completes for both the Y &gt;= 0
+     * case and the Y &lt; 0 case, including the frame-spanning-0 case where
+     * only the player's own feet position (not the portal block's) decides
+     * the outcome. The negative-Y case could technically be asserted with
+     * no try/catch at all (the guard returns before touching anything), but
+     * both branches are treated the same here for a uniform test.
+     */
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void netherPortalYBoundaryDecidesRedirect(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel();
+        MinecraftServer server = overworld.getServer();
+        // X/Z unique to this test's own structure placement, so these don't
+        // collide with another test's blocks elsewhere in the same shared
+        // Overworld -- Y stays the real, literal world height, since that's
+        // exactly what's under test here, not a structure-relative offset.
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        int x = origin.getX();
+        int z = origin.getZ();
+
+        assertYBoundary(overworld, server, "IslandTestYNegative", new BlockPos(x, -10, z), false);
+        assertYBoundary(overworld, server, "IslandTestYZero", new BlockPos(x, 0, z + 10), true);
+        assertYBoundary(overworld, server, "IslandTestYPositive", new BlockPos(x, 64, z + 20), true);
+
+        // A single frame spanning Y=0 (blocks at -1 and 1, i.e. the frame's
+        // interior straddles the boundary): the player's own feet position
+        // is what decides this, not any property of the portal block.
+        BlockPos frameLow = new BlockPos(x, -1, z + 30);
+        BlockPos frameHigh = frameLow.above(2);
+        overworld.setBlock(frameLow, Blocks.NETHER_PORTAL.defaultBlockState(), 2);
+        overworld.setBlock(frameHigh, Blocks.NETHER_PORTAL.defaultBlockState(), 2);
+        assertYBoundary(overworld, server, "IslandTestFrameBelow", frameLow, false);
+        assertYBoundary(overworld, server, "IslandTestFrameAbove", frameHigh, true);
+
+        helper.succeed();
+    }
+
+    private static void assertYBoundary(ServerLevel overworld, MinecraftServer server, String name, BlockPos portalPos, boolean expectIslandCreated) {
+        ServerPlayer player = newFakePlayer(overworld, name);
+        if (!overworld.getBlockState(portalPos).is(Blocks.NETHER_PORTAL)) {
+            overworld.setBlock(portalPos, Blocks.NETHER_PORTAL.defaultBlockState(), 2);
+        }
+        player.moveTo(portalPos.getX() + 0.5, portalPos.getY(), portalPos.getZ() + 0.5, player.getYRot(), player.getXRot());
+
+        try {
+            NeoForge.EVENT_BUS.post(new PlayerTickEvent.Pre(player));
+        } catch (RuntimeException expectedForY0OrAboveOnly) {
+            // changeDimension needs a real client connection (see class
+            // doc) -- expected only when the Y guard actually let the
+            // redirect attempt proceed, i.e. when expectIslandCreated.
+        }
+
+        var islandKey = IslandIds.dimensionKey(player.getUUID());
+        boolean islandCreated = overworld.getServer().getLevel(islandKey) != null;
+        if (islandCreated != expectIslandCreated) {
+            throw new GameTestAssertException(
+                    name + " at y=" + portalPos.getY() + ": expected island-creation attempt=" + expectIslandCreated + " but got " + islandCreated);
+        }
+    }
+
+    /**
+     * No dimension crossing needed at all -- resolveFountainExit is a pure
+     * decision function, so this exercises the real production method
+     * directly against real block state and real persisted player data.
+     */
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void fountainExitPrefersLatestLitPortalOverBedAndArrivesOutsideIt(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel();
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ServerPlayer player = newFakePlayer(overworld, "IslandTestFountainPriority");
+
+        BlockPos bedFoot = origin.offset(0, 0, 0);
+        placeBed(overworld, bedFoot, Direction.NORTH);
+        player.setRespawnPosition(Level.OVERWORLD, bedFoot, 0.0F, false, false);
+
+        BlockPos earlierPortal = origin.offset(10, 0, 0);
+        overworld.setBlock(earlierPortal, Blocks.NETHER_PORTAL.defaultBlockState(), 2);
+        PlayerEventHandler.rememberLastPortal(player, earlierPortal);
+
+        BlockPos latestPortal = origin.offset(20, 0, 0);
+        overworld.setBlock(latestPortal, Blocks.NETHER_PORTAL.defaultBlockState(), 2);
+        PlayerEventHandler.rememberLastPortal(player, latestPortal);
+
+        DimensionTransition dt = PlayerEventHandler.resolveFountainExit(player);
+        if (dt.newLevel() != overworld) {
+            throw new GameTestAssertException("Fountain exit did not target the Overworld");
+        }
+        BlockPos landed = BlockPos.containing(dt.pos());
+        if (overworld.getBlockState(landed).is(Blocks.NETHER_PORTAL)) {
+            throw new GameTestAssertException("Fountain exit landed inside the portal block itself -- would bounce straight back");
+        }
+        if (landed.distManhattan(earlierPortal) < landed.distManhattan(latestPortal)) {
+            throw new GameTestAssertException("Fountain exit used the earlier portal, not the latest one");
+        }
+        if (landed.distManhattan(latestPortal) > 2) {
+            throw new GameTestAssertException("Fountain exit did not land near the latest portal at all, landed at " + landed);
+        }
+
+        // Per-player isolation: a second player's own, different latest
+        // portal must resolve independently, unaffected by the first.
+        ServerPlayer otherPlayer = newFakePlayer(overworld, "IslandTestFountainPriorityOther");
+        BlockPos otherPortal = origin.offset(30, 0, 0);
+        overworld.setBlock(otherPortal, Blocks.NETHER_PORTAL.defaultBlockState(), 2);
+        PlayerEventHandler.rememberLastPortal(otherPlayer, otherPortal);
+        BlockPos otherLanded = BlockPos.containing(PlayerEventHandler.resolveFountainExit(otherPlayer).pos());
+        if (otherLanded.distManhattan(otherPortal) > 2) {
+            throw new GameTestAssertException("Second player's fountain exit was not near their own portal, landed at " + otherLanded);
+        }
+        if (otherLanded.distManhattan(latestPortal) < otherLanded.distManhattan(otherPortal)) {
+            throw new GameTestAssertException("Second player's fountain exit leaked the first player's portal");
+        }
+
+        helper.succeed();
+    }
+
+    /** FOOT at {@code footPos}, HEAD one block further in {@code facing} -- the shape a real bed needs to be valid. */
+    private static void placeBed(ServerLevel level, BlockPos footPos, Direction facing) {
+        level.setBlock(footPos, Blocks.RED_BED.defaultBlockState().setValue(BedBlock.FACING, facing).setValue(BedBlock.PART, BedPart.FOOT), 2);
+        level.setBlock(footPos.relative(facing), Blocks.RED_BED.defaultBlockState().setValue(BedBlock.FACING, facing).setValue(BedBlock.PART, BedPart.HEAD), 2);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void fountainExitFallsBackToBedThenSpawnWhenPortalGone(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel();
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+
+        // Case 1: a remembered portal position whose block is no longer
+        // NETHER_PORTAL (extinguished/broken/never actually lit) -- with a
+        // valid bed set, must fall back to the bed, not stay stuck.
+        ServerPlayer playerWithBed = newFakePlayer(overworld, "IslandTestFountainBedFallback");
+        BlockPos bedFoot = origin.offset(0, 0, 40);
+        placeBed(overworld, bedFoot, Direction.NORTH);
+        playerWithBed.setRespawnPosition(Level.OVERWORLD, bedFoot, 0.0F, false, false);
+        BlockPos extinguishedPortal = origin.offset(10, 0, 40);
+        PlayerEventHandler.rememberLastPortal(playerWithBed, extinguishedPortal);
+        if (overworld.getBlockState(extinguishedPortal).is(Blocks.NETHER_PORTAL)) {
+            throw new GameTestAssertException("Setup failed: extinguishedPortal should not actually be a portal block");
+        }
+
+        DimensionTransition withBed = PlayerEventHandler.resolveFountainExit(playerWithBed);
+        BlockPos landedWithBed = BlockPos.containing(withBed.pos());
+        if (landedWithBed.distManhattan(bedFoot) > 2) {
+            throw new GameTestAssertException("Missing portal did not fall back to the valid bed, landed at " + landedWithBed);
+        }
+
+        // Case 2: no remembered portal and no valid respawn point at all --
+        // must fall back to Overworld world spawn.
+        ServerPlayer playerWithNeither = newFakePlayer(overworld, "IslandTestFountainSpawnFallback");
+        DimensionTransition withNeither = PlayerEventHandler.resolveFountainExit(playerWithNeither);
+        if (withNeither.newLevel() != overworld) {
+            throw new GameTestAssertException("Spawn fallback did not target the Overworld");
+        }
+        BlockPos landedWithNeither = BlockPos.containing(withNeither.pos());
+        if (landedWithNeither.distManhattan(overworld.getSharedSpawnPos()) > 16) {
+            throw new GameTestAssertException("Missing portal and missing respawn point did not fall back to world spawn, landed at " + landedWithNeither);
+        }
+
+        helper.succeed();
     }
 }
