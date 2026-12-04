@@ -13,6 +13,8 @@ import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.MobSpawnType;
 import net.minecraft.world.entity.animal.Cow;
@@ -538,6 +540,50 @@ public final class IslandGameTests {
         for (Direction direction : Direction.Plane.HORIZONTAL) {
             level.setBlock(portalPos.relative(direction).below(), Blocks.STONE.defaultBlockState(), 2);
         }
+    }
+
+    /**
+     * Review finding (Jira 57297): a prior version of {@code
+     * standingBoundingBox} was hardcoded as +0.3/+0.7 (0.4 blocks wide)
+     * instead of the real player standing width (0.6). No single stock
+     * block's collision shape can isolate that exact 0.1-wide margin to
+     * exercise the bug through world collision (every shape thin enough to
+     * sit in it, like an open trapdoor or a lever, is itself narrower than
+     * the margin and falls short of it; anything wide enough to reach the
+     * margin already overlaps the center too, and so would already have
+     * been rejected by the old box as well) -- so this pins the box's
+     * exact bounds directly instead.
+     */
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void fountainExitStandingBoxMatchesRealPlayerDimensions(GameTestHelper helper) {
+        BlockPos feet = new BlockPos(5, 70, -3);
+        AABB box = PlayerEventHandler.standingBoundingBox(feet);
+
+        double width = Player.STANDING_DIMENSIONS.width();
+        double height = Player.STANDING_DIMENSIONS.height();
+        double halfWidth = width / 2.0;
+        double expectedMinX = feet.getX() + 0.5 - halfWidth;
+        double expectedMaxX = feet.getX() + 0.5 + halfWidth;
+        double expectedMinZ = feet.getZ() + 0.5 - halfWidth;
+        double expectedMaxZ = feet.getZ() + 0.5 + halfWidth;
+
+        if (Math.abs(box.getXsize() - width) > 1.0E-6 || Math.abs(box.getZsize() - width) > 1.0E-6) {
+            throw new GameTestAssertException(
+                    "Fountain exit standing box is " + box.getXsize() + " x " + box.getZsize()
+                            + " wide, not the real player width " + width + " -- box was " + box);
+        }
+        if (Math.abs(box.getYsize() - height) > 1.0E-6) {
+            throw new GameTestAssertException("Fountain exit standing box height is " + box.getYsize() + ", not the real player height " + height);
+        }
+        if (Math.abs(box.minX - expectedMinX) > 1.0E-6 || Math.abs(box.maxX - expectedMaxX) > 1.0E-6
+                || Math.abs(box.minZ - expectedMinZ) > 1.0E-6 || Math.abs(box.maxZ - expectedMaxZ) > 1.0E-6) {
+            throw new GameTestAssertException("Fountain exit standing box is not centered on the candidate block: " + box);
+        }
+        if (Math.abs(box.minY - feet.getY()) > 1.0E-6) {
+            throw new GameTestAssertException("Fountain exit standing box does not start at the candidate's feet Y: " + box);
+        }
+
+        helper.succeed();
     }
 
     /**

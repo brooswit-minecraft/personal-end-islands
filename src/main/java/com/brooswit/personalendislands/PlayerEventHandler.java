@@ -383,10 +383,26 @@ public final class PlayerEventHandler {
         if (!level.getBlockState(floor).isFaceSturdy(level, floor, Direction.UP)) {
             return false;
         }
-        AABB standingBox = new AABB(
-                feet.getX() + 0.3, feet.getY(), feet.getZ() + 0.3,
-                feet.getX() + 0.7, feet.getY() + 1.8, feet.getZ() + 0.7);
-        return level.noCollision(standingBox);
+        return level.noCollision(standingBoundingBox(feet));
+    }
+
+    /**
+     * The actual player standing dimensions ({@link Player#STANDING_DIMENSIONS},
+     * 0.6 wide, 1.8 tall), centered on {@code feet} -- a prior version of
+     * this box was hardcoded as +0.3/+0.7 (only 0.4 blocks wide), narrower
+     * than a real player, which could miss a side obstruction sitting in
+     * the outer 0.1 margin on either side that a real player would still
+     * collide with. Exposed (like the other test-facing methods below) so
+     * the GameTest fixture in its own subpackage can pin the
+     * exact bounds this check uses directly, since a single stock block's
+     * collision shape can't isolate that 0.1-wide margin on its own
+     * (vanilla shapes stay within their own block cell, and the ones thin
+     * enough to sit in that margin -- open trapdoors, levers -- are
+     * themselves narrower than the margin and don't reach it; nothing
+     * stock falls exactly in the gap between the old box and the real one).
+     */
+    public static AABB standingBoundingBox(BlockPos feet) {
+        return Player.STANDING_DIMENSIONS.makeBoundingBox(feet.getX() + 0.5, feet.getY(), feet.getZ() + 0.5);
     }
 
     private static boolean isHazardous(ServerLevel level, BlockPos pos) {
