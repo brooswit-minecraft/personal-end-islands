@@ -57,8 +57,31 @@ jobs:
         working-directory: deps/dynamicdimensions
         run: ./gradlew :neoforge:publishToMavenLocal --no-daemon
 
+      # DynamicDimensions' own build.gradle.kts computes its version from
+      # $GITHUB_RUN_NUMBER when present (always true inside real GitHub
+      # Actions) instead of the git-hash+dirty-flag branch this mod's
+      # gradle.properties pins to (e.g. "0.10.0+2" here vs
+      # "0.10.0+cb83d221-dirty" locally) -- rather than fight that (e.g.
+      # unsetting the env var), capture whatever coordinate actually got
+      # published in THIS run and feed it to this mod's own build via a
+      # Gradle property override. Deterministic within a run, no
+      # preloaded cache, no credentials, and the dependency's pinned
+      # source/commit is identical either way -- only this build-metadata
+      # version string differs by environment, not the dependency's code.
+      - name: Capture published DynamicDimensions version
+        id: dd_version
+        working-directory: deps/dynamicdimensions
+        run: |
+          VERSION=$(./gradlew :neoforge:properties -q --no-daemon | sed -n 's/^version: //p')
+          if [ -z "$VERSION" ]; then
+            echo "Could not determine the published DynamicDimensions version from :neoforge:properties"
+            exit 1
+          fi
+          echo "Captured published version: $VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
       - name: Build personalendislands
-        run: ./gradlew build --no-daemon
+        run: ./gradlew build --no-daemon -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
 
       # Several of this fixture's cross-dimension tests cannot complete in
       # a headless gametest server: FakePlayer's connection has no real
@@ -71,7 +94,7 @@ jobs:
       # behind this continue-on-error.
       - name: Run GameTest fixture
         continue-on-error: true
-        run: ./gradlew runGameTestServer --no-daemon 2>&1 | tee gametest-output.log
+        run: ./gradlew runGameTestServer --no-daemon -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }} 2>&1 | tee gametest-output.log
 
       - name: Verify GameTest failures match the known FakePlayer limitation exactly
         run: |
