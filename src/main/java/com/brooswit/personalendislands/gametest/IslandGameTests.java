@@ -194,6 +194,48 @@ public final class IslandGameTests {
                 .thenSucceed();
     }
 
+    /**
+     * Regression check for a since-removed {@code tickCount % 10 != 0}
+     * throttle on {@code onPlayerTickPost}: a visitor placed directly on a
+     * foreign island (no dimension crossing needed -- and so, unlike
+     * {@link #visitorIsAdventureOnForeignIslandAndSurvivalOnLeaving}, not
+     * subject to the FakePlayer/changeDimension limitation) must be forced
+     * to Adventure on the very first tick checked, even when that tick
+     * count isn't a multiple of ten. The throttled version of this method
+     * would have skipped reconciliation entirely here and failed this
+     * assertion.
+     */
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void visitorModeReconciledOnNonThrottledTick(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel();
+        MinecraftServer server = overworld.getServer();
+
+        UUID ownerId = UUID.randomUUID();
+        var islandKey = IslandIds.dimensionKey(ownerId);
+        ServerLevel vanillaEnd = server.getLevel(Level.END);
+        ServerLevel island = DynamicDimensionRegistry.from(server)
+                .loadDynamicDimension(islandKey.location(), vanillaEnd.getChunkSource().getGenerator(),
+                        PlayerEventHandler.cloneEndDimensionType(vanillaEnd.dimensionType()));
+        if (island == null) {
+            throw new GameTestAssertException("Could not pre-create the owner's island for the test");
+        }
+
+        ServerPlayer visitor = newFakePlayer(island, "IslandTestTickThrottleVisitor");
+        visitor.setGameMode(GameType.SURVIVAL);
+        // Not a multiple of 10 -- the removed throttle would have skipped
+        // this tick entirely, leaving the visitor in Survival.
+        visitor.tickCount = 3;
+
+        NeoForge.EVENT_BUS.post(new PlayerTickEvent.Post(visitor));
+
+        if (visitor.gameMode.getGameModeForPlayer() != GameType.ADVENTURE) {
+            throw new GameTestAssertException(
+                    "Visitor on a foreign island was not forced to Adventure on a non-throttled tick (tickCount=3) -- the 10-tick throttle regressed");
+        }
+
+        helper.succeed();
+    }
+
     @GameTest(template = "empty", timeoutTicks = 200)
     public static void visitorIsAdventureOnForeignIslandAndSurvivalOnLeaving(GameTestHelper helper) {
         ServerLevel overworld = helper.getLevel();

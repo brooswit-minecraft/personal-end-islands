@@ -157,10 +157,11 @@ public final class PlayerEventHandler {
         if (!(event.getEntity() instanceof ServerPlayer player)) {
             return;
         }
-        if (player.tickCount % 10 != 0) {
-            return;
-        }
 
+        // Every tick, not throttled: a player arriving on (or leaving) a
+        // foreign island by any route must be in the right game mode
+        // immediately, not after an up-to-nine-tick delay a periodic
+        // check would leave open.
         CompoundTag data = modData(player);
         var dimension = player.level().dimension();
         boolean isIslandDimension = IslandIds.isIslandDimension(dimension);
