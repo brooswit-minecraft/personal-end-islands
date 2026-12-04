@@ -1,0 +1,322 @@
+package com.brooswit.personalendislands.gametest;
+
+import dev.galacticraft.dynamicdimensions.api.DynamicDimensionRegistry;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestAssertException;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.biome.BiomeSource;
+import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
+import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList;
+import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists;
+import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.dimension.DimensionType;
+import net.minecraft.world.level.dimension.LevelStem;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.WorldDimensions;
+import net.minecraft.world.level.levelgen.presets.WorldPreset;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.neoforged.neoforge.gametest.GameTestHolder;
+import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+
+import com.brooswit.personalendislands.PersonalEndIslandsMod;
+
+import java.util.UUID;
+
+/**
+ * MINECRAFT-601 acceptance evidence: loads the real registered
+ * {@code personalendislands:nether_floor_overworld} noise settings into an
+ * actual, throwaway dynamic dimension and forces real chunk generation
+ * (noise + surface rules + carvers, not just raw density sampling) -- this
+ * exercises the registered worldgen data end to end, not a
+ * re-implementation of it, and independent of whichever world type the
+ * GameTest server itself was booted with.
+ *
+ * <p>{@code nether_floor_overworld.json} is built entirely from the real,
+ * extracted vanilla 1.21.1 {@code overworld.json} and {@code nether.json}
+ * (verified against an actual decompiled 1.21.1 client jar found in this
+ * environment, not reconstructed from memory): {@code surface_rule} splices
+ * vanilla's own Y&gt;=0 rules with a Nether-floor material sequence below
+ * Y=0, and {@code noise_router.final_density} branches between vanilla
+ * Overworld's own final_density (Y&gt;=0) and vanilla Nether's own
+ * final_density (Y&lt;0) so the cave/terrain *shape* -- not just the
+ * surface materials -- actually differs below the boundary. See
+ * docs/overworld-nether-floor-terrain.md for the exact derivation.
+ */
+@GameTestHolder(PersonalEndIslandsMod.MODID)
+@PrefixGameTestTemplate(false)
+public final class NetherFloorOverworldGameTests {
+
+    private NetherFloorOverworldGameTests() {
+    }
+
+    private static boolean isNetherFloorMaterial(BlockState state) {
+        return state.is(Blocks.NETHERRACK) || state.is(Blocks.SOUL_SAND) || state.is(Blocks.BLACKSTONE);
+    }
+
+    /** Bedrock is the shared, unconditional bottom-of-world rule (same for both branches) -- never a vanilla-leak signal. */
+    private static boolean isAcceptableBelowZeroSolid(BlockState state) {
+        return isNetherFloorMaterial(state) || state.is(Blocks.BEDROCK);
+    }
+
+    /**
+     * Fluids (lava from vanilla Overworld's own lava-lake density field,
+     * water from aquifers -- both inherited unchanged in noise_router and
+     * not something this slice touched) can fill the new cavern network
+     * below Y=0 just like they would in vanilla caves. Neither is "air" nor
+     * a block this test should judge as a materials leak.
+     */
+    private static boolean isIgnorableFluid(BlockState state) {
+        return !state.getFluidState().isEmpty();
+    }
+
+    /**
+     * Loads a real, throwaway dynamic dimension running our actual
+     * registered generator, and forces the chunk at (x>>4, z>>4) to fully
+     * generate (noise + surface rules + carvers) so block queries reflect
+     * real worldgen, not just raw density ({@link ChunkGenerator#getBaseColumn}
+     * skips surface_rule entirely -- confirmed by this fixture initially
+     * returning uniform {@code default_block} stone before this was fixed
+     * to force real generation instead).
+     */
+    private static DimensionType cloneDimensionType(DimensionType source) {
+        // A dynamic dimension needs its own DimensionType instance, same
+        // pattern as PlayerEventHandler#cloneEndDimensionType.
+        return new DimensionType(
+                source.fixedTime(), source.hasSkyLight(), source.hasCeiling(),
+                source.ultraWarm(), source.natural(), source.coordinateScale(),
+                source.bedWorks(), source.respawnAnchorWorks(), source.minY(),
+                source.height(), source.logicalHeight(), source.infiniburn(),
+                source.effectsLocation(), source.ambientLight(), source.monsterSettings()
+        );
+    }
+
+    private static ServerLevel loadDynamicTestDimension(ServerLevel overworld, ResourceKey<NoiseGeneratorSettings> settingsKey, String idSuffix) {
+        MinecraftServer server = overworld.getServer();
+        RegistryAccess registryAccess = server.registryAccess();
+
+        Holder<NoiseGeneratorSettings> settingsHolder =
+                registryAccess.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(settingsKey);
+
+        Holder<MultiNoiseBiomeSourceParameterList> overworldParams = registryAccess
+                .lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
+                .getOrThrow(MultiNoiseBiomeSourceParameterLists.OVERWORLD);
+        BiomeSource biomeSource = MultiNoiseBiomeSource.createFromList(overworldParams.value().parameters());
+
+        NoiseBasedChunkGenerator generator = new NoiseBasedChunkGenerator(biomeSource, settingsHolder);
+        DimensionType clonedType = cloneDimensionType(overworld.dimensionType());
+
+        ResourceLocation id = ResourceLocation.fromNamespaceAndPath(
+                PersonalEndIslandsMod.MODID, idSuffix + "_" + UUID.randomUUID().toString().replace("-", ""));
+        ServerLevel level = DynamicDimensionRegistry.from(server).loadDynamicDimension(id, generator, clonedType);
+        if (level == null) {
+            throw new GameTestAssertException("Could not create a throwaway dynamic dimension for " + id);
+        }
+        return level;
+    }
+
+    private static ServerLevel loadTerrainTestDimension(ServerLevel overworld) {
+        ResourceKey<NoiseGeneratorSettings> settingsKey = ResourceKey.create(
+                Registries.NOISE_SETTINGS, ResourceLocation.fromNamespaceAndPath(PersonalEndIslandsMod.MODID, "nether_floor_overworld"));
+        return loadDynamicTestDimension(overworld, settingsKey, "terrain_test");
+    }
+
+    private static ServerLevel loadVanillaOverworldTestDimension(ServerLevel overworld) {
+        return loadDynamicTestDimension(overworld, NoiseGeneratorSettings.OVERWORLD, "vanilla_overworld_test");
+    }
+
+    private static BlockState realBlockAt(ServerLevel level, int x, int y, int z) {
+        ChunkPos chunkPos = new ChunkPos(x >> 4, z >> 4);
+        level.getChunkSource().getChunk(chunkPos.x, chunkPos.z, ChunkStatus.FULL, true);
+        return level.getBlockState(new BlockPos(x, y, z));
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void belowZeroIsNetherFloorAboveZeroStaysVanilla(GameTestHelper helper) {
+        ServerLevel level = loadTerrainTestDimension(helper.getLevel());
+
+        // The below-Y=0 cavern density (added per review comment 57292) now
+        // opens real air pockets, so a fixed Y is no longer guaranteed
+        // solid -- scan several columns and require every SOLID block found
+        // below Y=0 to be a Nether-floor material (never stone/deepslate),
+        // and require at least one solid hit per column so this can't pass
+        // vacuously on an all-air column.
+        for (int x = 0; x < 80; x += 16) {
+            for (int z = -120; z < -40; z += 16) {
+                boolean foundSolid = false;
+                for (int y = -1; y >= -63; y--) {
+                    BlockState state = realBlockAt(level, x, y, z);
+                    if (state.isAir() || isIgnorableFluid(state)) {
+                        continue;
+                    }
+                    foundSolid = true;
+                    if (!isAcceptableBelowZeroSolid(state)) {
+                        throw new GameTestAssertException(
+                                "Found a non-Nether-floor solid block below Y=0 at (" + x + "," + y + "," + z + "): " + state);
+                    }
+                }
+                if (!foundSolid) {
+                    throw new GameTestAssertException("Column (" + x + ",*," + z + ") had no solid block at all between Y=-1 and Y=-63");
+                }
+            }
+        }
+
+        BlockState highAboveZero = realBlockAt(level, 37, 70, -112);
+        if (isNetherFloorMaterial(highAboveZero)) {
+            throw new GameTestAssertException(
+                    "Y=70 (well above the boundary, underground stone) must preserve normal Overworld generation, got " + highAboveZero);
+        }
+
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void seamIsConsistentAcrossNeighboringChunks(GameTestHelper helper) {
+        ServerLevel level = loadTerrainTestDimension(helper.getLevel());
+
+        // x=15/x=16 straddles the chunk boundary (chunks are 16 blocks wide).
+        // The boundary logic (both surface_rule's y_above and
+        // noise_router.final_density's range_choice) keys only off absolute
+        // world Y, never chunk-local coordinates, so neither column should
+        // ever resolve to a vanilla stone/deepslate solid below Y=0 -- air
+        // (real cavern gaps) is expected and fine on either side.
+        for (int x : new int[] {15, 16}) {
+            for (int y = -1; y >= -63; y--) {
+                BlockState state = realBlockAt(level, x, y, 200);
+                if (!state.isAir() && !isIgnorableFluid(state) && !isAcceptableBelowZeroSolid(state)) {
+                    throw new GameTestAssertException(
+                            "Chunk-seam column x=" + x + " has a non-Nether-floor solid block below Y=0 at y=" + y + ": " + state);
+                }
+            }
+        }
+
+        helper.succeed();
+    }
+
+    /**
+     * Review follow-up (comment 57292): an earlier head only swapped surface
+     * materials below Y=0 while reusing vanilla Overworld's own density/cave
+     * shape -- "Nether-style... terrain", not just materials, requires the
+     * underlying 3D shape to actually differ below the boundary, not merely
+     * look the same with different blocks painted on. This compares our
+     * registered generator against a second, pure-vanilla
+     * {@code minecraft:overworld} generator (same biome source, same seed)
+     * at the same coordinates: if the noise_settings' {@code final_density}
+     * below Y=0 ever regresses back to reusing
+     * {@code minecraft:overworld/final_density} unconditionally, every
+     * sampled solid/air pair below Y=0 would match and this fails.
+     */
+    @GameTest(template = "empty", timeoutTicks = 400)
+    public static void belowZeroTerrainShapeDiffersFromVanillaOverworldGeometry(GameTestHelper helper) {
+        ServerLevel ours = loadTerrainTestDimension(helper.getLevel());
+        ServerLevel vanilla = loadVanillaOverworldTestDimension(helper.getLevel());
+
+        int sampleCount = 0;
+        int differingCount = 0;
+        for (int x = 0; x < 64; x += 8) {
+            for (int z = 0; z < 64; z += 8) {
+                for (int y = -40; y <= -8; y += 4) {
+                    boolean oursSolid = !realBlockAt(ours, x, y, z).isAir();
+                    boolean vanillaSolid = !realBlockAt(vanilla, x, y, z).isAir();
+                    sampleCount++;
+                    if (oursSolid != vanillaSolid) {
+                        differingCount++;
+                    }
+                }
+            }
+        }
+
+        // A handful of coincidental matches/mismatches is expected noise;
+        // requiring a real double-digit fraction of divergence is what
+        // actually distinguishes "different terrain shape" from "same
+        // shape, different blocks" or random sampling luck.
+        double differingFraction = (double) differingCount / sampleCount;
+        if (differingFraction < 0.1) {
+            throw new GameTestAssertException(
+                    "Below-Y=0 solid/air shape matches vanilla minecraft:overworld in " + (sampleCount - differingCount) + "/" + sampleCount
+                            + " sampled columns (only " + Math.round(differingFraction * 100) + "% differ) -- "
+                            + "terrain geometry below Y=0 does not look meaningfully different from vanilla Overworld caves, only materials do");
+        }
+
+        helper.succeed();
+    }
+
+    /**
+     * Self-review follow-up (comment 57295): the first fix's
+     * {@code range_choice} input gradient (originally {@code from_y=-4,
+     * to_y=0, max_exclusive=0.5}) actually selected vanilla Overworld
+     * density at Y=-1 and Y=-2 -- both below Y=0, both still inside the
+     * gradient's blend zone where the interpolated value was &gt;= 0.5 --
+     * so the shape fix silently didn't apply at the two Y levels closest to
+     * the boundary. {@link #belowZeroTerrainShapeDiffersFromVanillaOverworldGeometry}
+     * only sampled Y=-40..-8 and could not have caught this. This test
+     * samples exactly Y=-1 and Y=-2 across many columns against the same
+     * pure-vanilla comparison generator.
+     */
+    @GameTest(template = "empty", timeoutTicks = 400)
+    public static void boundaryAdjacentYMinus1AndMinus2UseNetherShape(GameTestHelper helper) {
+        ServerLevel ours = loadTerrainTestDimension(helper.getLevel());
+        ServerLevel vanilla = loadVanillaOverworldTestDimension(helper.getLevel());
+
+        for (int y : new int[] {-1, -2}) {
+            int sampleCount = 0;
+            int differingCount = 0;
+            for (int x = 0; x < 128; x += 8) {
+                for (int z = 0; z < 128; z += 8) {
+                    boolean oursSolid = !realBlockAt(ours, x, y, z).isAir();
+                    boolean vanillaSolid = !realBlockAt(vanilla, x, y, z).isAir();
+                    sampleCount++;
+                    if (oursSolid != vanillaSolid) {
+                        differingCount++;
+                    }
+                }
+            }
+
+            double differingFraction = (double) differingCount / sampleCount;
+            if (differingFraction < 0.1) {
+                throw new GameTestAssertException(
+                        "At Y=" + y + ", solid/air matches vanilla minecraft:overworld in " + (sampleCount - differingCount) + "/" + sampleCount
+                                + " sampled columns (only " + Math.round(differingFraction * 100) + "% differ) -- "
+                                + "the Nether-shape density is not actually selected this close to the Y=0 boundary");
+            }
+        }
+
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void presetLeavesNetherAndEndOnVanillaSettings(GameTestHelper helper) {
+        MinecraftServer server = helper.getLevel().getServer();
+        RegistryAccess registryAccess = server.registryAccess();
+
+        ResourceKey<WorldPreset> presetKey = ResourceKey.create(
+                Registries.WORLD_PRESET, ResourceLocation.fromNamespaceAndPath(PersonalEndIslandsMod.MODID, "nether_floor_overworld"));
+        WorldPreset preset = registryAccess.lookupOrThrow(Registries.WORLD_PRESET).getOrThrow(presetKey).value();
+        WorldDimensions dims = preset.createWorldDimensions();
+
+        LevelStem netherStem = dims.get(LevelStem.NETHER)
+                .orElseThrow(() -> new GameTestAssertException("nether_floor_overworld preset has no minecraft:the_nether dimension entry"));
+        LevelStem endStem = dims.get(LevelStem.END)
+                .orElseThrow(() -> new GameTestAssertException("nether_floor_overworld preset has no minecraft:the_end dimension entry"));
+
+        if (!(netherStem.generator() instanceof NoiseBasedChunkGenerator netherGen) || !netherGen.stable(NoiseGeneratorSettings.NETHER)) {
+            throw new GameTestAssertException("nether_floor_overworld's the_nether entry does not use vanilla minecraft:nether noise settings");
+        }
+        if (!(endStem.generator() instanceof NoiseBasedChunkGenerator endGen) || !endGen.stable(NoiseGeneratorSettings.END)) {
+            throw new GameTestAssertException("nether_floor_overworld's the_end entry does not use vanilla minecraft:end noise settings");
+        }
+
+        helper.succeed();
+    }
+}

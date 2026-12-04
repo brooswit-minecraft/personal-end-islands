@@ -1,0 +1,4 @@
+{
+  "generator.personalendislands.nether_floor_overworld": "Overworld (Nether Floor Preview)",
+  "generator.personalendislands.nether_floor_overworld.info": "Same as the default Overworld above Y=0. Below Y=0, stone and deepslate are replaced with Nether-style netherrack, blackstone and soul sand. The Nether and the End are untouched. Opt-in: only affects worlds created with this World Type, never existing saves."
+}
