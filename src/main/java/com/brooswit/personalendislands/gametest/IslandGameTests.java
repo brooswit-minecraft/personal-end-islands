@@ -698,21 +698,38 @@ public final class IslandGameTests {
         BlockPos failedEntryPortal = new BlockPos(origin.getX() + 20, 0, origin.getZ() + 110);
         placePortalWithSafeFloorAllSides(overworld, failedEntryPortal);
         player.moveTo(failedEntryPortal.getX() + 0.5, failedEntryPortal.getY(), failedEntryPortal.getZ() + 0.5, player.getYRot(), player.getXRot());
+        // Harness-independent proof this attempt actually reaches the real
+        // redirect branch (past the Y guard and the touching-block check),
+        // rather than relying on the FakePlayer/changeDimension exception
+        // itself as that proof -- which is exactly what silently didn't
+        // happen before this method's Y-coordinate fix above.
+        if (!PlayerEventHandler.isTouchingBlock(player, Blocks.NETHER_PORTAL) || player.getY() < 0) {
+            throw new GameTestAssertException("Setup failed: player is not actually touching a Y>=0 NETHER_PORTAL block");
+        }
 
         helper.runAfterDelay(2, () -> {
-            boolean threw = false;
+            boolean entrySucceeded;
             try {
                 NeoForge.EVENT_BUS.post(new PlayerTickEvent.Pre(player));
-            } catch (RuntimeException expectedFakePlayerLimitation) {
-                threw = true;
+                entrySucceeded = true;
+            } catch (RuntimeException fakePlayerTransportFailure) {
+                // The documented FakePlayer/changeDimension limitation --
+                // not assumed as the only valid outcome below, since
+                // asserting a successful outcome instead reaches changeDimension
+                // just as deterministically.
+                entrySucceeded = false;
             }
-            if (!threw) {
-                throw new GameTestAssertException(
-                        "Expected the known FakePlayer/changeDimension limitation to throw for this Y>=0 entry -- a real success needs separate non-overwrite coverage");
-            }
-            BlockPos landedAfterFailedEntry = BlockPos.containing(PlayerEventHandler.resolveFountainExit(player).pos());
-            if (landedAfterFailedEntry.distManhattan(originalPortal) > 2) {
-                throw new GameTestAssertException("A failed Y>=0 portal entry overwrote the saved return portal, landed at " + landedAfterFailedEntry);
+            BlockPos landed = BlockPos.containing(PlayerEventHandler.resolveFountainExit(player).pos());
+            if (entrySucceeded) {
+                // rememberLastPortal runs only after changeDimension
+                // actually succeeds -- a real success SHOULD update the
+                // saved portal to this new one ("latest beats earlier"),
+                // which is correct behavior, not an overwrite bug.
+                if (landed.distManhattan(failedEntryPortal) > 2) {
+                    throw new GameTestAssertException("A successful Y>=0 entry did not update the saved return portal to the new one, landed at " + landed);
+                }
+            } else if (landed.distManhattan(originalPortal) > 2) {
+                throw new GameTestAssertException("A failed Y>=0 portal entry overwrote the saved return portal, landed at " + landed);
             }
             helper.succeed();
         });
