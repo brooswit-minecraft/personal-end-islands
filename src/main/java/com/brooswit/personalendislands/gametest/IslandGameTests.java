@@ -38,6 +38,7 @@ import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
 import java.util.UUID;
+import java.util.function.Consumer;
 
 /**
  * Drives the real production event handlers ({@link PlayerEventHandler}) with
@@ -708,28 +709,42 @@ public final class IslandGameTests {
         }
 
         helper.runAfterDelay(2, () -> {
-            boolean entrySucceeded;
+            // Review finding (Jira 57312): accepting either outcome (as a
+            // prior version of this test did) can pass without ever
+            // exercising the failure path at all. Force a deterministic
+            // failure instead of relying on the FakePlayer/changeDimension
+            // transport limitation: ServerPlayer#changeDimension itself
+            // fires a cancellable EntityTravelToDimensionEvent (via
+            // NeoForge's own CommonHooks.onTravelToDimension) and returns
+            // null immediately if cancelled -- BEFORE any of the
+            // problematic network code runs. A temporary listener scoped
+            // to this exact player+island cancels it and proves it
+            // actually fired, so this can't pass by coincidentally taking
+            // whichever branch the harness happens to support.
+            boolean[] fired = {false};
+            Consumer<EntityTravelToDimensionEvent> cancelThisEntry = event -> {
+                if (event.getEntity() == player && event.getDimension().equals(islandKey)) {
+                    fired[0] = true;
+                    event.setCanceled(true);
+                }
+            };
+            NeoForge.EVENT_BUS.addListener(cancelThisEntry);
             try {
                 NeoForge.EVENT_BUS.post(new PlayerTickEvent.Pre(player));
-                entrySucceeded = true;
-            } catch (RuntimeException fakePlayerTransportFailure) {
-                // The documented FakePlayer/changeDimension limitation --
-                // not assumed as the only valid outcome below, since
-                // asserting a successful outcome instead reaches changeDimension
-                // just as deterministically.
-                entrySucceeded = false;
+            } finally {
+                NeoForge.EVENT_BUS.unregister(cancelThisEntry);
+            }
+
+            if (!fired[0]) {
+                throw new GameTestAssertException(
+                        "The cancellable EntityTravelToDimensionEvent ServerPlayer#changeDimension fires internally did not fire for this Y>=0 entry -- the redirect never actually reached changeDimension");
+            }
+            if (player.level().dimension() != Level.OVERWORLD) {
+                throw new GameTestAssertException("Player left the Overworld despite this entry being cancelled");
             }
             BlockPos landed = BlockPos.containing(PlayerEventHandler.resolveFountainExit(player).pos());
-            if (entrySucceeded) {
-                // rememberLastPortal runs only after changeDimension
-                // actually succeeds -- a real success SHOULD update the
-                // saved portal to this new one ("latest beats earlier"),
-                // which is correct behavior, not an overwrite bug.
-                if (landed.distManhattan(failedEntryPortal) > 2) {
-                    throw new GameTestAssertException("A successful Y>=0 entry did not update the saved return portal to the new one, landed at " + landed);
-                }
-            } else if (landed.distManhattan(originalPortal) > 2) {
-                throw new GameTestAssertException("A failed Y>=0 portal entry overwrote the saved return portal, landed at " + landed);
+            if (landed.distManhattan(originalPortal) > 2) {
+                throw new GameTestAssertException("A cancelled (failed) Y>=0 portal entry overwrote the saved return portal, landed at " + landed);
             }
             helper.succeed();
         });
