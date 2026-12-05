@@ -24,6 +24,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.biome.MobSpawnSettings;
@@ -375,6 +376,40 @@ public final class NetherFloorSpawnsGameTests {
     }
 
     /**
+     * Review follow-up (comment 57349), confirmed by reading {@code GameTestServer}'s
+     * own source: it boots with a fixed, shared {@code GameRules} instance
+     * ({@code GameTestServer.TEST_GAME_RULES}) that explicitly sets
+     * {@code doMobSpawning=false} (also {@code weatherCycle=false}, {@code randomTickSpeed=0},
+     * {@code doFireTick=false}) -- deliberately, for deterministic GameTest behavior.
+     * {@code ServerChunkCache#tickChunks}'s own spawn gate is
+     * {@code getGameRules().getBoolean(RULE_DOMOBSPAWNING) && (spawnEnemies || spawnFriendlies)}:
+     * this test's {@code ServerLevel#setSpawnSettings(true, true)} calls only ever
+     * set the second half of that AND -- the gamerule itself was false the entire
+     * time, in every run of this investigation, independent of every other fix
+     * attempted (chunk ticking, ticket-level math, scan throttling). This is almost
+     * certainly the actual root cause of every "no mob observed" result so far.
+     *
+     * <p>{@code Level#getGameRules()} returns {@code levelData.getGameRules()};
+     * vanilla's own dimensions share one {@code GameRules} instance server-wide
+     * (derived level data delegates to the primary level's), so flipping this
+     * rule is NOT scoped to one throwaway dynamic dimension -- it is restored
+     * (see {@code restoreMobSpawning}) before this test ends, to avoid leaking a
+     * changed rule into whichever other GameTest methods run afterward in the
+     * same {@code ./gradlew runGameTestServer} process.
+     */
+    private static boolean logAndEnableMobSpawning(ServerLevel level, MinecraftServer server) {
+        boolean previous = level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING);
+        LOGGER.info("MINECRAFT-605 natural-run diagnostic: RULE_DOMOBSPAWNING on {} was {} before this test enabled it",
+                level.dimension().location(), previous);
+        level.getGameRules().getRule(GameRules.RULE_DOMOBSPAWNING).set(true, server);
+        return previous;
+    }
+
+    private static void restoreMobSpawning(ServerLevel level, MinecraftServer server, boolean previous) {
+        level.getGameRules().getRule(GameRules.RULE_DOMOBSPAWNING).set(previous, server);
+    }
+
+    /**
      * Forces real generation of every chunk in a square grid around {@code center}
      * (same call IslandGameTests/above use), then adds a {@code TicketType.FORCED}
      * region ticket with {@code forceTicks=true} over the same area.
@@ -470,6 +505,8 @@ public final class NetherFloorSpawnsGameTests {
         server.setDifficulty(Difficulty.NORMAL, true);
         terrain.setSpawnSettings(true, true);
         vanilla.setSpawnSettings(true, true);
+        boolean terrainDoMobSpawningWas = logAndEnableMobSpawning(terrain, server);
+        boolean vanillaDoMobSpawningWas = logAndEnableMobSpawning(vanilla, server);
 
         BlockPos belowZeroCenter = new BlockPos(0, -40, 0);
         BlockPos aboveZeroCenter = new BlockPos(400, 80, 400);
@@ -498,6 +535,13 @@ public final class NetherFloorSpawnsGameTests {
         // ticking just as badly as it starves the scan itself, so every prior timeout in this test
         // is inconclusive, not a confirmed negative. Throttling the expensive scans to once every
         // SCAN_PERIOD_TICKS keeps the server at real speed.
+        // Safety-net restore in case this test times out without hitting either
+        // branch below (both branches also restore inline, right before they resolve).
+        helper.runAtTickTime(2499, () -> {
+            restoreMobSpawning(terrain, server, terrainDoMobSpawningWas);
+            restoreMobSpawning(vanilla, server, vanillaDoMobSpawningWas);
+        });
+
         helper.failIf(() -> {
             if (helper.getTick() % SCAN_PERIOD_TICKS != 0) {
                 throw new GameTestAssertException("not due for a scan yet");
@@ -509,6 +553,8 @@ public final class NetherFloorSpawnsGameTests {
             if (!violatesAboveZero && !violatesVanilla) {
                 throw new GameTestAssertException("no negative-control violation yet");
             }
+            restoreMobSpawning(terrain, server, terrainDoMobSpawningWas);
+            restoreMobSpawning(vanilla, server, vanillaDoMobSpawningWas);
         });
 
         helper.succeedWhen(() -> {
@@ -521,6 +567,8 @@ public final class NetherFloorSpawnsGameTests {
                         + regionMonsterTypeIds(terrain, belowZeroCenter, radiusChunks, terrain.getMinBuildHeight(), 0));
             }
             LOGGER.info("MINECRAFT-605 natural-run: observed a real natural nether monster below Y=0 at tick {}", helper.getTick());
+            restoreMobSpawning(terrain, server, terrainDoMobSpawningWas);
+            restoreMobSpawning(vanilla, server, vanillaDoMobSpawningWas);
         });
     }
 
@@ -569,6 +617,7 @@ public final class NetherFloorSpawnsGameTests {
         MinecraftServer server = helper.getLevel().getServer();
         server.setDifficulty(Difficulty.NORMAL, true);
         vanilla.setSpawnSettings(true, true);
+        boolean doMobSpawningWas = logAndEnableMobSpawning(vanilla, server);
 
         int radiusChunks = 4;
         generateAndForceTickChunkGrid(vanilla, BASELINE_PLAYER_POS, radiusChunks);
@@ -578,6 +627,8 @@ public final class NetherFloorSpawnsGameTests {
 
         newSurvivalFakePlayer(vanilla, "BaselinePlayer", BASELINE_PLAYER_POS.above());
 
+        helper.runAtTickTime(1199, () -> restoreMobSpawning(vanilla, server, doMobSpawningWas));
+
         helper.succeedWhen(() -> {
             List<ResourceLocation> found = regionMonsterTypeIds(
                     vanilla, BASELINE_ROOM_CENTER, 1, BASELINE_ROOM_CENTER.getY() - 2, BASELINE_ROOM_CENTER.getY() + 3);
@@ -586,6 +637,7 @@ public final class NetherFloorSpawnsGameTests {
             }
             LOGGER.info("MINECRAFT-605 baseline: observed ordinary hostile monster(s) {} in the known-eligible sealed room at tick {}",
                     found, helper.getTick());
+            restoreMobSpawning(vanilla, server, doMobSpawningWas);
         });
     }
 }

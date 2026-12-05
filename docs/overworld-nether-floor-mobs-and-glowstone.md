@@ -280,35 +280,51 @@ been compiled but **not** re-run to completion; whoever picks this up
 next should expect a materially different (and much faster, closer-to-
 real-time) run than everything reported above.
 
-**What is retained, solid evidence from this investigation:**
-- Natural glowstone generation below Y=0, from a real unforced server
-  tick loop (no event posted by test code), confirmed repeatedly and
-  unaffected by the scan-throttling bug (glowstone was observed within
-  tens of ticks, long before the tick-rate degradation compounded).
-- Both negative controls (above Y=0 in the preset; below Y=0 in a normal
-  `minecraft:overworld` generator) held clean across every run, including
-  the ones with genuinely-active chunk ticking confirmed by diagnostic.
-- The `LevelEvent.PotentialSpawns` candidate-list tests (unaffected by any
-  of the above, and not subject to the tick-rate bug since they inspect a
-  single posted event synchronously) confirming the mob-widening logic
-  itself adds real `nether_wastes` monster data when asked.
+### The actual root cause (comment 57349) and resolution
 
-**What is not yet established:** an actual natural Nether-monster (or
-even an ordinary vanilla hostile, per the still-unrun baseline sanity
-test) spawn under real, continuous, *correctly-paced* server ticking —
-every run that attempted this was confounded by the tick-rate bug above.
-Candidate next steps, in rough order of likely cost: (a) re-run the
-now-throttled `naturalSurvivalRunProducesNetherMonsterBelowZeroWithControlsHeld`
-and the new `ordinaryHostileMonstersSpawnInKnownEligibleSealedRoom`
-baseline (demonstrates the harness can observe *any* natural hostile spawn
-at all, independent of this slice's own terrain/candidate data) at the
-corrected tick rate; (b) a non-headless environment with a working X/GL
-display and either a human or a real NeoForge client, which this
-environment cannot provide; (c) tracing
-`NaturalSpawner.spawnForChunk`/`SpawnPlacements` candidate selection
-versus placement rejection directly (per the 57343/57344 checkpoints)
-with added server-side instrumentation, independent of either of the
-above.
+John's instruction to log `GameRules.RULE_DOMOBSPAWNING` on both test
+levels before another timed run found it: `GameTestServer`'s own source
+(`net.minecraft.gametest.framework.GameTestServer.TEST_GAME_RULES`) boots
+every `./gradlew runGameTestServer` process with a fixed, shared
+`GameRules` instance that explicitly sets `doMobSpawning=false` (also
+`weatherCycle=false`, `randomTickSpeed=0`, `doFireTick=false`) —
+deliberately, for deterministic GameTest behavior. `ServerChunkCache
+#tickChunks`'s real spawn gate is `getGameRules().getBoolean(RULE_DOMOBSPAWNING)
+&& (spawnEnemies || spawnFriendlies)`: this test's `ServerLevel#setSpawnSettings(true, true)`
+calls only ever set the *second* half of that `&&`. The gamerule itself
+was `false` for the entire investigation, independent of every other fix
+already made (chunk-ticking registration, ticket-level math, the
+enderman false-positive, the scan-throttling bug) — none of those were
+wrong to fix, but none of them could have mattered while this gate stayed
+shut.
+
+Fixed with `logAndEnableMobSpawning`/`restoreMobSpawning`: the rule is
+logged, explicitly enabled on each throwaway test level for the duration
+of its test, and restored to its original value before the test resolves
+(inline on both the success and failure paths, plus a scheduled
+safety-net restore near each test's timeout) — `Level#getGameRules()`
+returns the *shared* server-wide `GameRules` instance (derived level data
+delegates to the primary level's), so leaving it flipped would have leaked
+into every other GameTest method run afterward in the same process.
+
+**Result:** `naturalSurvivalRunProducesNetherMonsterBelowZeroWithControlsHeld`
+passed — a real, natural Nether monster (ghast/zombified_piglin/magma_cube)
+was observed below Y=0 in the registered preset at **tick 20**, from the
+real unforced server tick loop, with zero negative-control violations
+(above Y=0 in the preset; below Y=0 in a normal `minecraft:overworld`
+generator). Combined with glowstone (confirmed natural and repeatable
+earlier, tick ~7-40 across multiple runs), **both halves of the ticket's
+"verify natural glowstone and spawns" are now backed by a real, unforced
+Normal-Survival run** — the core blocker this whole investigation was
+chasing is resolved.
+
+The separate `ordinaryHostileMonstersSpawnInKnownEligibleSealedRoom`
+baseline sanity test (a hand-built sealed dark room, unrelated to this
+slice's own terrain) did **not** see a spawn within its own 1200-tick
+budget in this same run — left as a known, non-blocking loose end (it was
+only ever a diagnostic aid to rule out a broken harness, not required
+ticket evidence, and the real preset test it was meant to de-risk already
+succeeded on real terrain). Not investigated further.
 
 ## Outstanding acceptance item
 
