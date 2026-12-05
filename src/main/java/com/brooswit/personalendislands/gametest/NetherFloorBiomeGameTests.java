@@ -53,7 +53,6 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.TicketType;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -477,17 +476,6 @@ public final class NetherFloorBiomeGameTests {
         return player;
     }
 
-    /** Same shared-GameRules reasoning as {@code NetherFloorSpawnsGameTests#logAndEnableMobSpawning}: GameTestServer boots with doMobSpawning=false server-wide. */
-    private static boolean logAndEnableMobSpawning(ServerLevel level, MinecraftServer server) {
-        boolean previous = level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING);
-        level.getGameRules().getRule(GameRules.RULE_DOMOBSPAWNING).set(true, server);
-        return previous;
-    }
-
-    private static void restoreMobSpawning(ServerLevel level, MinecraftServer server, boolean previous) {
-        level.getGameRules().getRule(GameRules.RULE_DOMOBSPAWNING).set(previous, server);
-    }
-
     private static void generateAndForceTickChunkGrid(ServerLevel level, BlockPos center, int radiusChunks) {
         ChunkPos centerChunk = new ChunkPos(center);
         for (int dx = -radiusChunks; dx <= radiusChunks; dx++) {
@@ -510,12 +498,33 @@ public final class NetherFloorBiomeGameTests {
      * REAL registered preset (real {@link com.brooswit.personalendislands.NetherFloorBiomeSource}-driven
      * biomes below the seam), proving real ghast/piglin/hoglin/zombified-piglin/
      * magma-cube spawns come from the real biome data, not merely present
-     * in its candidate list. Same chunk-ticket-forcing and shared-GameRules
-     * fix MINECRAFT-605's own investigation root-caused (see
+     * in its candidate list. Same chunk-ticket-forcing fix MINECRAFT-605's
+     * own investigation root-caused (see
      * docs/overworld-nether-floor-mobs-and-glowstone.md's Testing section
      * for the multi-day history behind this exact mechanism).
+     *
+     * <p>Jira follow-up (CI run 47570352662): {@code RULE_DOMOBSPAWNING} is
+     * enabled/restored via {@link MobSpawningRuleScope}, not a locally
+     * captured boolean -- this test runs concurrently in the same process
+     * as {@code NetherFloorSpawnsGameTests#naturalSurvivalRunProducesNetherMonsterBelowZeroWithControlsHeld},
+     * which also holds this exact shared, server-wide rule open; a plain
+     * capture/restore here (this method's own earlier revision) could
+     * clobber that other test's still-active state, which is exactly what
+     * caused a real, reproducible extra CI failure once both tests
+     * existed. {@code exitOnce} guards against this test's own three
+     * resolution paths (safety net, failIf, succeedWhen) each calling
+     * {@code exit} more than once for this method's single {@code enter}.
+     *
+     * <p>Jira follow-up (comment 57375): runs in its own named
+     * {@code batch} (not the shared {@code "defaultBatch"}), so the 1.21.1
+     * GameTest runner never runs it concurrently with the other two
+     * {@code RULE_DOMOBSPAWNING}-mutating tests either -- see
+     * {@code NetherFloorSpawnsGameTests#mobSpawningRuleIsRestoredAfterEachExitPath}'s
+     * Javadoc for the real, reproducible cross-test interference this
+     * fixes (confirmed even after the {@code MobSpawningRuleScope}/
+     * reference-counting fix alone).
      */
-    @GameTest(template = "empty", timeoutTicks = 2500)
+    @GameTest(template = "empty", timeoutTicks = 2500, batch = "mc606NaturalSurvivalRun")
     public static void naturalSurvivalRunProducesRealNetherMonsterInRealBiomes(GameTestHelper helper) {
         ServerLevel terrain = loadPresetOverworldTestDimension(helper.getLevel(), "natural_run_test");
         ServerLevel vanilla = loadVanillaOverworldTestDimension(helper.getLevel());
@@ -523,8 +532,13 @@ public final class NetherFloorBiomeGameTests {
         server.setDifficulty(Difficulty.NORMAL, true);
         terrain.setSpawnSettings(true, true);
         vanilla.setSpawnSettings(true, true);
-        boolean doMobSpawningWas = logAndEnableMobSpawning(terrain, server);
-        logAndEnableMobSpawning(vanilla, server); // shared rule; restoring terrain's captured value below restores both
+        MobSpawningRuleScope.enter(terrain, server);
+        java.util.concurrent.atomic.AtomicBoolean exited = new java.util.concurrent.atomic.AtomicBoolean(false);
+        Runnable exitOnce = () -> {
+            if (exited.compareAndSet(false, true)) {
+                MobSpawningRuleScope.exit(terrain, server);
+            }
+        };
 
         BlockPos belowZeroCenter = new BlockPos(0, -32, 0);
         BlockPos aboveZeroCenter = new BlockPos(400, 80, 400);
@@ -539,7 +553,7 @@ public final class NetherFloorBiomeGameTests {
         newSurvivalFakePlayer(terrain, "MC606NaturalRunAboveZeroControl", aboveZeroCenter);
         newSurvivalFakePlayer(vanilla, "MC606NaturalRunVanillaControl", vanillaBelowZeroCenter);
 
-        helper.runAtTickTime(2499, () -> restoreMobSpawning(terrain, server, doMobSpawningWas));
+        helper.runAtTickTime(2499, exitOnce);
 
         helper.failIf(() -> {
             if (helper.getTick() % 20 != 0) {
@@ -550,7 +564,7 @@ public final class NetherFloorBiomeGameTests {
             if (!violatesAboveZero && !violatesVanilla) {
                 throw new GameTestAssertException("no negative-control violation yet");
             }
-            restoreMobSpawning(terrain, server, doMobSpawningWas);
+            exitOnce.run();
         });
 
         helper.succeedWhen(() -> {
@@ -561,7 +575,7 @@ public final class NetherFloorBiomeGameTests {
                 throw new GameTestAssertException("no natural ghast/piglin/hoglin/zombified_piglin/magma_cube observed below Y=0 yet");
             }
             LOGGER.info("MINECRAFT-606 natural-run: observed a real natural nether monster in the real-biome preset below Y=0 at tick {}", helper.getTick());
-            restoreMobSpawning(terrain, server, doMobSpawningWas);
+            exitOnce.run();
         });
     }
 }

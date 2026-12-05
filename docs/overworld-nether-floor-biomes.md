@@ -22,15 +22,38 @@ Built against `main` at `b08303c` (MINECRAFT-605 merged).
    natural-Survival evidence"; (c) an extra, unexplained GameTest failure
    needed to be either fixed or named as an explicit blocker, not just
    "flagged."
-3. **This head**: adds `NetherFloorRuinHandler` (the small ruin/blaze
+3. **Third head**: adds `NetherFloorRuinHandler` (the small ruin/blaze
    structure) and real generation/natural-survival GameTests reusing
    MINECRAFT-605's own proven FakePlayer/gamerule/chunk-ticket technique;
-   root-causes and fixes the extra GameTest failure (a pre-existing
-   test-fixture gap in `IslandGameTests`, confirmed via CI run
-   47564700646, not a timing flake or a production bug); and, per a
+   root-causes and fixes the extra GameTest failure reported at that time
+   (a pre-existing test-fixture gap in `IslandGameTests`, confirmed via CI
+   run 47564700646, not a timing flake or a production bug); and, per a
    further correction from John (comment 57372) that the earlier
    speculation about zombification being daylight-based was wrong, adds
    `NetherFloorZombificationHandler` plus a dedicated GameTest.
+4. **Human-reviewer kickback (Wroosbit, comment 57374)**: exact-head CI
+   (run 47570352662) found a DIFFERENT extra required failure,
+   `mobSpawningRuleIsRestoredAfterEachExitPath` ("Path 3 (timeout
+   safety-net restore) left RULE_DOMOBSPAWNING mutated"). This slice's own
+   natural-mob and seed-0-ruin checks had passed in that same exact-head
+   run -- confirming this was a regression in shared test infrastructure
+   introduced by this slice's own second natural-run test (see "The
+   shared-gamerule race" below), not a feature bug.
+5. **This head**: fixes the shared-gamerule race two ways -- (a) replaces
+   the old single-value capture/restore pattern with
+   `MobSpawningRuleScope`, a reference-counted enable/disable so the rule
+   is only ever actually disabled once every concurrent holder has exited
+   (regardless of how many holders overlap or in what order); (b) per
+   John's follow-up (comment 57375), additionally gives each of the three
+   `RULE_DOMOBSPAWNING`-mutating GameTest methods its own named
+   `@GameTest(batch = ...)` so the GameTest runner's own batch-serialization
+   guarantee (one named batch always finishes completely before the next
+   starts) makes them structurally unable to ever run concurrently with
+   each other -- confirmed necessary in this environment: the
+   reference-counting fix alone measurably reduced but did not fully
+   eliminate the race (passed 1 of 2 local runs before batch isolation;
+   passed 3 of 3 after it). Full details and real evidence in "The
+   shared-gamerule race" below.
 
 ## Superseding direction (Jira comment 57364 / mid-task correction)
 
@@ -77,10 +100,18 @@ effort rather than requiring a terrain-shape rewrite.
   -- see "The ruin/blaze structure" below.
 - `NetherFloorZombificationHandler.java`: suppresses piglin/hoglin
   zombification below the seam in this preset -- see "Zombification" below.
+- `gametest/MobSpawningRuleScope.java`: a reference-counted replacement
+  for the old single-value-capture `logAndEnableMobSpawning`/
+  `restoreMobSpawning` pair, used by both `NetherFloorSpawnsGameTests`
+  (MINECRAFT-605) and this slice's own natural-run test -- see "The
+  shared-gamerule race" below.
 - `gametest/NetherFloorBiomeGameTests.java`, `gametest/NetherFloorZombificationGameTests.java`: see "Testing" below.
+- `gametest/NetherFloorSpawnsGameTests.java`: `mobSpawningRuleIsRestoredAfterEachExitPath`
+  rewritten and both `RULE_DOMOBSPAWNING`-mutating tests given their own
+  named `@GameTest` batch -- see "The shared-gamerule race" below.
 - `gametest/IslandGameTests.java`: one pre-existing helper
-  (`placePortalWithSafeFloorAllSides`) fixed -- see "The extra GameTest
-  failure: root-caused and fixed" below. No other change to this file.
+  (`placePortalWithSafeFloorAllSides`) fixed -- see "The fountain-exit
+  GameTest failure" below. No other change to this file.
 
 ## What this slice does NOT touch
 
@@ -377,7 +408,7 @@ real-generation tests + 1 real natural-survival-run test + 1
 zombification test, matching the counts above) passed in every run across
 this revision's several full suite runs.
 
-### The extra GameTest failure: root-caused and fixed
+### The fountain-exit GameTest failure (second revision): root-caused and fixed
 
 An earlier revision of this PR reported one extra, unexplained,
 varying-identity GameTest failure beyond this repo's 5 documented
@@ -409,9 +440,92 @@ to treat this as a timing issue or touch portal routing.
 
 **Verified fixed**: the full suite was re-run after this fix and showed
 exactly the 5 documented pre-existing failures, matching the clean
-`main`-at-`b08303c` baseline precisely -- no 6th failure, in the one
-full-suite run after the fix was applied (this revision's final run; see
-"Testing" above for the full pass list from that same run).
+`main`-at-`b08303c` baseline precisely -- no 6th failure, in that
+revision's own full-suite run. (This specific failure did not reappear in
+any later run, including the ones investigating the DIFFERENT failure
+below -- the fix held.)
+
+### The shared-gamerule race (third revision): root-caused and fixed with two changes
+
+Exact-head CI on the previous revision (run 47570352662) found a
+**different** extra required failure:
+`mobSpawningRuleIsRestoredAfterEachExitPath`, failing with "Path 3
+(timeout safety-net restore) left RULE_DOMOBSPAWNING mutated." This
+slice's own natural-mob and seed-0-ruin checks passed in that same
+exact-head run -- confirming this was a regression in shared GameTest
+infrastructure, not a feature bug, and specifically one this slice's own
+second natural-run test helped expose: `RULE_DOMOBSPAWNING` is one
+server-wide shared `GameRules` instance (see
+docs/overworld-nether-floor-mobs-and-glowstone.md's own "Self-review
+correction"), and once a SECOND independent long-running test
+(`naturalSurvivalRunProducesRealNetherMonsterInRealBiomes`) also held it
+open concurrently with MINECRAFT-605's own natural-run test and this
+guard test, their three independent capture/restore sequences could
+genuinely interleave across tick boundaries in ways a single-caller
+capture/restore pattern cannot handle correctly.
+
+**Fix 1 -- reference counting instead of value capture**: `MobSpawningRuleScope`
+(new) replaces the old `logAndEnableMobSpawning`/`restoreMobSpawning`
+pair in both `NetherFloorSpawnsGameTests` and this slice's own
+`NetherFloorBiomeGameTests` with simple `enter()`/`exit()` reference
+counting: the rule is forced `true` the moment the first caller enters and
+`false` only once the LAST active caller exits -- correct regardless of
+how many callers are concurrently active, in what order, or how their
+windows overlap, which a captured-single-boolean restore fundamentally
+cannot express once more than one caller exists.
+`mobSpawningRuleIsRestoredAfterEachExitPath` was rewritten to test this
+directly, including the actual overlapping-caller scenario (two nested
+scopes, only disabling once both exit) that the old test could not even
+express. Verified locally: **passed 1 of 2 runs** with this fix alone
+(still failed once, differently -- see below) -- a real improvement, but
+not a full fix.
+
+Two self-review passes during this same fix also caught two successively
+subtler versions of "my regression test still assumes it has exclusive
+control of shared global state it does not actually have exclusive
+control of": first, an assertion that the rule must be `false` when the
+guard test starts (false once a real natural-run test is already
+legitimately holding it open -- fixed by comparing against a `baseline`
+captured at the test's own start instead of a hardcoded `false`); second,
+an assertion that the physical rule equals that `baseline` again after a
+cross-tick (`runAtTickTime`) gap, which is unsafe for the same reason over
+a longer window -- a real, unrelated natural-run test can legitimately
+start its OWN first `enter()` in the few ticks between this short test's
+own enter and its own later check, changing the physical rule for a
+reason that has nothing to do with this test. Confirmed directly, twice,
+by real local run failures with increasingly precise error messages
+("already true before this test touched it", then "activeCount() at 2,
+expected ... 1"). Fixed by comparing `MobSpawningRuleScope.activeCount()`
+(this test's own net contribution to the shared counter) only across
+spans with no tick boundary (same-tick code is never interleaved with
+another GameTest method's callback), and by recognizing that no
+counter-based comparison can be made safe across an arbitrary-length
+cross-tick window while genuinely unrelated concurrent mutators exist --
+which is exactly what motivated Fix 2.
+
+**Fix 2 -- batch isolation (per John's comment 57375)**: the 1.21.1
+GameTest runner (`GameTestRunner#runBatch`) processes one named
+`@GameTest(batch = ...)` batch fully to completion (every test in it
+passed or failed) before starting the next; tests that don't specify a
+`batch` all implicitly share `"defaultBatch"` and run concurrently with
+each other. Giving each of the three `RULE_DOMOBSPAWNING`-mutating methods
+its own distinct batch name
+(`mc605NaturalSurvivalRun`, `mc606NaturalSurvivalRun`, `mobSpawningRuleGuard`)
+makes them structurally unable to ever run concurrently with each other
+or with `defaultBatch` -- closing the race by construction, not by
+narrowing a timing window. Confirmed in `GameTestRunner.java`'s own
+source: each batch's tests are all added to the ticker together, and the
+next batch starts only once a shared `MultipleTestTracker` reports every
+test in the current one as resolved.
+
+**Verified fixed**: **3 consecutive full local `runGameTestServer` runs**
+after applying Fix 2 (one of them also including Fix 1 alone, which still
+failed) all showed exactly the 5 documented pre-existing failures --
+matching the clean baseline precisely, no 6th failure, every time. This
+slice's own tests (including both natural-run tests and the
+`realGenerationProducesSoulSandWartGlowstoneAndRuinBelowSeam` ruin check,
+still landing at the identical seed-0 `BlockPos{x=-25,y=-28,z=-25}`)
+passed in every one of these runs too.
 
 ## Known, intentionally out-of-scope follow-ups
 

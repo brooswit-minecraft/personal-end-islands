@@ -375,110 +375,136 @@ public final class NetherFloorSpawnsGameTests {
         return player;
     }
 
-    /**
-     * Review follow-up (comment 57349), confirmed by reading {@code GameTestServer}'s
-     * own source: it boots with a fixed, shared {@code GameRules} instance
-     * ({@code GameTestServer.TEST_GAME_RULES}) that explicitly sets
-     * {@code doMobSpawning=false} (also {@code weatherCycle=false}, {@code randomTickSpeed=0},
-     * {@code doFireTick=false}) -- deliberately, for deterministic GameTest behavior.
-     * {@code ServerChunkCache#tickChunks}'s own spawn gate is
-     * {@code getGameRules().getBoolean(RULE_DOMOBSPAWNING) && (spawnEnemies || spawnFriendlies)}:
-     * this test's {@code ServerLevel#setSpawnSettings(true, true)} calls only ever
-     * set the second half of that AND -- the gamerule itself was false the entire
-     * time, in every run of this investigation, independent of every other fix
-     * attempted (chunk ticking, ticket-level math, scan throttling). This is almost
-     * certainly the actual root cause of every "no mob observed" result so far.
-     *
-     * <p>{@code Level#getGameRules()} returns {@code levelData.getGameRules()};
-     * vanilla's own dimensions share one {@code GameRules} instance server-wide
-     * (derived level data delegates to the primary level's), so flipping this
-     * rule is NOT scoped to one throwaway dynamic dimension -- it is restored
-     * (see {@code restoreMobSpawning}) before this test ends, to avoid leaking a
-     * changed rule into whichever other GameTest methods run afterward in the
-     * same {@code ./gradlew runGameTestServer} process.
-     *
-     * <p>Self-review follow-up: because the rule is shared, call this exactly
-     * <b>once</b> per test (via any one of its levels), capture that single
-     * returned original value, and pass that same value to every
-     * {@code restoreMobSpawning} call for this test (including the timeout
-     * safety net) -- calling this a second time for a second level instead
-     * reads back the value this same call already mutated to {@code true},
-     * and restoring with that captured-after-mutation value last leaves the
-     * shared rule {@code true} for every later GameTest in the process.
-     * {@code assertSharedMobSpawningRule} documents/guards the sharing
-     * assumption this relies on.
-     */
-    private static boolean logAndEnableMobSpawning(ServerLevel level, MinecraftServer server) {
-        boolean previous = level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING);
-        LOGGER.info("MINECRAFT-605 natural-run diagnostic: RULE_DOMOBSPAWNING on {} was {} before this test enabled it",
-                level.dimension().location(), previous);
-        level.getGameRules().getRule(GameRules.RULE_DOMOBSPAWNING).set(true, server);
-        return previous;
-    }
-
-    /** Regression guard for the sharing assumption {@code logAndEnableMobSpawning}'s Javadoc relies on. */
+    /** Regression guard for the sharing assumption {@link MobSpawningRuleScope}'s Javadoc relies on. */
     private static void assertSharedMobSpawningRule(ServerLevel a, ServerLevel b) {
         boolean aValue = a.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING);
         boolean bValue = b.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING);
         if (aValue != bValue) {
             throw new GameTestAssertException("Assumption violated: RULE_DOMOBSPAWNING is not shared between "
                     + a.dimension().location() + " (" + aValue + ") and " + b.dimension().location() + " (" + bValue
-                    + ") -- each level needs its own enable/restore, not one shared call.");
+                    + ") -- each level needs its own enter/exit, not one shared call.");
         }
-    }
-
-    private static void restoreMobSpawning(ServerLevel level, MinecraftServer server, boolean previous) {
-        level.getGameRules().getRule(GameRules.RULE_DOMOBSPAWNING).set(previous, server);
     }
 
     /**
-     * Self-review follow-up (comment 57354): {@code assertSharedMobSpawningRule}
-     * only checks equality right after enabling -- it cannot catch a future
-     * missing restore, since by the time anything could observe that, the test
-     * that forgot to restore has already finished. This instead directly
-     * exercises the real {@code logAndEnableMobSpawning}/{@code restoreMobSpawning}
-     * pair the way each of {@code naturalSurvivalRunProducesNetherMonsterBelowZeroWithControlsHeld}'s
-     * three exit paths uses it (success, failure, and the scheduled timeout
-     * safety net via {@code helper.runAtTickTime}), and asserts the shared rule
-     * is back at its true original value after each one -- fast and
-     * deterministic (no real spawn wait), so a future regression that breaks
-     * any of the three paths fails this test directly rather than silently
-     * leaking into whichever GameTest happens to run after the real one.
+     * Jira follow-up (CI run 47570352662): exercises
+     * {@link MobSpawningRuleScope} directly through all three real exit-path
+     * shapes {@code naturalSurvivalRunProducesNetherMonsterBelowZeroWithControlsHeld}
+     * uses (success, failure, and a scheduled timeout safety net), AND the
+     * actual overlapping-caller scenario that caused the real regression
+     * this class was introduced to fix: a second, concurrently-held scope
+     * (simulating two real natural-run GameTest methods active in the same
+     * process) must keep the rule enabled until BOTH callers have exited,
+     * not just the first -- the original, now-removed capture/restore
+     * version of this test could not express or catch that case at all,
+     * since it only ever modeled one caller at a time.
+     *
+     * <p>Self-review follow-up (this fix's own first attempt): an earlier
+     * revision of this test asserted {@code RULE_DOMOBSPAWNING} must be
+     * {@code false} when this test STARTS. That assumption is simply wrong
+     * once real, long-running natural-run tests
+     * ({@code naturalSurvivalRunProducesNetherMonsterBelowZeroWithControlsHeld},
+     * MINECRAFT-606's {@code naturalSurvivalRunProducesRealNetherMonsterInRealBiomes})
+     * can legitimately already hold {@link MobSpawningRuleScope} open when
+     * this short test happens to start concurrently with them -- confirmed
+     * directly: this test failed its own "already true" setup check in a
+     * real run once both natural-run tests existed in the same process,
+     * which is expected/correct {@link MobSpawningRuleScope} behavior, not
+     * a leak.
+     *
+     * <p>A second self-review pass caught a further, subtler version of
+     * the same mistake: even comparing the physical
+     * {@code RULE_DOMOBSPAWNING} boolean against a "baseline" captured at
+     * this test's own start is unsafe across any tick boundary (i.e. for
+     * Path 3's scheduled {@code runAtTickTime} checks, which are not
+     * atomic with this method's own synchronous start) -- a real,
+     * unrelated, still-running natural-run test could legitimately call
+     * its OWN {@code enter} in between, which would make the physical
+     * rule stay {@code true} even after this test's own enter/exit pairs
+     * are perfectly balanced, for a reason that has nothing to do with
+     * this test. Within a single, synchronous, non-yielding stretch of
+     * code (Path 1 and Path 2 below, which never cross a
+     * {@code runAtTickTime} boundary) no other GameTest method's callback
+     * can interleave, so comparing the physical rule directly is safe
+     * there. Path 3's cross-tick checks instead compare
+     * {@link MobSpawningRuleScope#activeCount()} (this test's own net
+     * contribution to the shared counter) against its own value captured
+     * before this test's two {@code enter} calls -- a check that stays
+     * correct no matter what other, unrelated GameTest methods are
+     * concurrently doing with that same shared counter in between.
+     *
+     * <p>Jira follow-up (comment 57375): even the relative,
+     * {@code activeCount()}-based check above remains provably exposed to
+     * one legitimate scenario -- a real natural-run test
+     * ({@code naturalSurvivalRunProducesNetherMonsterBelowZeroWithControlsHeld}
+     * or MINECRAFT-606's own) STARTING for the first time during this
+     * test's own Path 3 tick window, which changes the shared counter by a
+     * delta this test cannot distinguish from a real bug -- confirmed
+     * directly by a real, reproducible CI/local failure
+     * ("activeCount() at 2, expected ... 1") even after the
+     * {@code activeCount()} fix above. The 1.21.1 GameTest runner
+     * (`TestRunContext`) processes one named {@code batch} fully to
+     * completion before starting the next, so giving each of this
+     * guard test and both real natural-run tests its own distinct
+     * {@code batch} (rather than sharing the implicit {@code "defaultBatch"}
+     * every other test in this repo uses) guarantees none of the three
+     * {@code RULE_DOMOBSPAWNING} mutators can ever be concurrently active
+     * with one another -- closing this scenario structurally, not just
+     * statistically.
      */
-    @GameTest(template = "empty", timeoutTicks = 100)
+    @GameTest(template = "empty", timeoutTicks = 100, batch = "mobSpawningRuleGuard")
     public static void mobSpawningRuleIsRestoredAfterEachExitPath(GameTestHelper helper) {
         ServerLevel level = loadTerrainTestDimension(helper.getLevel());
         MinecraftServer server = helper.getLevel().getServer();
-        boolean trueOriginal = level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING);
+        boolean baseline = level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING);
 
-        // Path 1: the "succeedWhen found it" shape -- enable, then restore inline.
-        boolean captured1 = logAndEnableMobSpawning(level, server);
-        if (captured1 != trueOriginal) {
-            helper.fail("logAndEnableMobSpawning returned " + captured1 + ", expected the true original " + trueOriginal);
+        // Path 1: the "succeedWhen found it" shape -- enter, then exit inline.
+        // Synchronous with the baseline capture above (no tick boundary crossed),
+        // so comparing the physical rule directly is safe here.
+        MobSpawningRuleScope.enter(level, server);
+        if (!level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING)) {
+            helper.fail("MobSpawningRuleScope.enter did not enable RULE_DOMOBSPAWNING");
             return;
         }
-        restoreMobSpawning(level, server, captured1);
-        if (level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING) != trueOriginal) {
-            helper.fail("Path 1 (success-style restore) left RULE_DOMOBSPAWNING mutated");
-            return;
-        }
-
-        // Path 2: the "failIf found a violation" shape -- enable, then restore inline.
-        boolean captured2 = logAndEnableMobSpawning(level, server);
-        restoreMobSpawning(level, server, captured2);
-        if (level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING) != trueOriginal) {
-            helper.fail("Path 2 (failure-style restore) left RULE_DOMOBSPAWNING mutated");
+        MobSpawningRuleScope.exit(level, server);
+        if (level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING) != baseline) {
+            helper.fail("Path 1 (success-style exit) left RULE_DOMOBSPAWNING different from this test's own baseline (" + baseline + ")");
             return;
         }
 
-        // Path 3: the scheduled timeout safety net -- enable now, restore via a
-        // later helper.runAtTickTime callback, same as the real test's safety net.
-        boolean captured3 = logAndEnableMobSpawning(level, server);
+        // Path 2: the "failIf found a violation" shape -- enter, then exit inline.
+        MobSpawningRuleScope.enter(level, server);
+        MobSpawningRuleScope.exit(level, server);
+        if (level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING) != baseline) {
+            helper.fail("Path 2 (failure-style exit) left RULE_DOMOBSPAWNING different from this test's own baseline (" + baseline + ")");
+            return;
+        }
+
+        // Path 3: two OVERLAPPING scopes (simulating two real, concurrently-running
+        // natural-run GameTest methods both holding this open at once) -- the first
+        // exits via a scheduled runAtTickTime safety net (same shape the real tests
+        // use); the rule must stay enabled while the second scope is still active
+        // (true unconditionally here, regardless of baseline, since this test's own
+        // still-outstanding second enter() alone guarantees it); only once the second
+        // also exits must this test's own net contribution to the shared counter
+        // return to zero -- checked via activeCount(), not the physical rule, since
+        // this spans a real tick boundary another test's own activity could interleave.
+        int countBeforePath3 = MobSpawningRuleScope.activeCount();
+        MobSpawningRuleScope.enter(level, server);
+        MobSpawningRuleScope.enter(level, server);
         long enabledAtTick = helper.getTick();
-        helper.runAtTickTime(enabledAtTick + 5, () -> restoreMobSpawning(level, server, captured3));
+        helper.runAtTickTime(enabledAtTick + 5, () -> {
+            MobSpawningRuleScope.exit(level, server);
+            if (!level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING)) {
+                helper.fail("Path 3: the rule was disabled while a second, overlapping scope was still active -- "
+                        + "this is exactly the cross-test race MobSpawningRuleScope exists to prevent");
+            }
+        });
         helper.runAtTickTime(enabledAtTick + 10, () -> {
-            if (level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING) != trueOriginal) {
-                helper.fail("Path 3 (timeout safety-net restore) left RULE_DOMOBSPAWNING mutated");
+            MobSpawningRuleScope.exit(level, server);
+            if (MobSpawningRuleScope.activeCount() != countBeforePath3) {
+                helper.fail("Path 3 (after both overlapping scopes exited) left MobSpawningRuleScope.activeCount() at "
+                        + MobSpawningRuleScope.activeCount() + ", expected it back at this test's own pre-Path-3 count (" + countBeforePath3 + ")");
                 return;
             }
             helper.succeed();
@@ -572,8 +598,17 @@ public final class NetherFloorSpawnsGameTests {
      * without that scan's cost or any risk of it masking a mob-side signal.
      * Negative controls still check for a glowstone *leak* (a real regression
      * this slice must never cause), just not as part of the positive signal.
+     *
+     * <p>Jira follow-up (comment 57375): runs in its own named {@code batch}
+     * (not the shared {@code "defaultBatch"}) so the 1.21.1 GameTest runner
+     * never runs it concurrently with the other two
+     * {@code RULE_DOMOBSPAWNING}-mutating tests
+     * ({@code mobSpawningRuleIsRestoredAfterEachExitPath}, MINECRAFT-606's
+     * {@code naturalSurvivalRunProducesRealNetherMonsterInRealBiomes}) --
+     * see {@code mobSpawningRuleIsRestoredAfterEachExitPath}'s Javadoc for
+     * the real, reproducible cross-test interference this fixes.
      */
-    @GameTest(template = "empty", timeoutTicks = 2500)
+    @GameTest(template = "empty", timeoutTicks = 2500, batch = "mc605NaturalSurvivalRun")
     public static void naturalSurvivalRunProducesNetherMonsterBelowZeroWithControlsHeld(GameTestHelper helper) {
         ServerLevel terrain = loadTerrainTestDimension(helper.getLevel());
         ServerLevel vanilla = loadVanillaOverworldTestDimension(helper.getLevel());
@@ -581,10 +616,20 @@ public final class NetherFloorSpawnsGameTests {
         server.setDifficulty(Difficulty.NORMAL, true);
         terrain.setSpawnSettings(true, true);
         vanilla.setSpawnSettings(true, true);
-        // RULE_DOMOBSPAWNING is one shared server-wide rule (see logAndEnableMobSpawning's
-        // Javadoc) -- enable it exactly once, via terrain, and restore that same single
-        // captured value everywhere below. assertSharedMobSpawningRule guards the assumption.
-        boolean doMobSpawningWas = logAndEnableMobSpawning(terrain, server);
+        // RULE_DOMOBSPAWNING is one shared server-wide rule (see MobSpawningRuleScope's
+        // Javadoc) that other, concurrently-running GameTest methods in this same
+        // process (MINECRAFT-606's own natural-run test included) may ALSO be holding
+        // open at the same time -- enter/exit reference-counts instead of capturing a
+        // value, so this stays correct regardless of that overlap. exitOnce guards
+        // against this test's own three resolution paths (safety net, failIf, succeedWhen)
+        // each calling exit() more than once for the single enter() below.
+        MobSpawningRuleScope.enter(terrain, server);
+        AtomicBoolean exited = new AtomicBoolean(false);
+        Runnable exitOnce = () -> {
+            if (exited.compareAndSet(false, true)) {
+                MobSpawningRuleScope.exit(terrain, server);
+            }
+        };
         assertSharedMobSpawningRule(terrain, vanilla);
 
         BlockPos belowZeroCenter = new BlockPos(0, -40, 0);
@@ -614,9 +659,10 @@ public final class NetherFloorSpawnsGameTests {
         // ticking just as badly as it starves the scan itself, so every prior timeout in this test
         // is inconclusive, not a confirmed negative. Throttling the expensive scans to once every
         // SCAN_PERIOD_TICKS keeps the server at real speed.
-        // Safety-net restore in case this test times out without hitting either
-        // branch below (both branches also restore inline, right before they resolve).
-        helper.runAtTickTime(2499, () -> restoreMobSpawning(terrain, server, doMobSpawningWas));
+        // Safety-net exit in case this test times out without hitting either
+        // branch below (both branches also exit inline, right before they resolve;
+        // exitOnce makes whichever of these three fires first the only one that counts).
+        helper.runAtTickTime(2499, exitOnce);
 
         helper.failIf(() -> {
             if (helper.getTick() % SCAN_PERIOD_TICKS != 0) {
@@ -629,7 +675,7 @@ public final class NetherFloorSpawnsGameTests {
             if (!violatesAboveZero && !violatesVanilla) {
                 throw new GameTestAssertException("no negative-control violation yet");
             }
-            restoreMobSpawning(terrain, server, doMobSpawningWas);
+            exitOnce.run();
         });
 
         helper.succeedWhen(() -> {
@@ -642,7 +688,7 @@ public final class NetherFloorSpawnsGameTests {
                         + regionMonsterTypeIds(terrain, belowZeroCenter, radiusChunks, terrain.getMinBuildHeight(), 0));
             }
             LOGGER.info("MINECRAFT-605 natural-run: observed a real natural nether monster below Y=0 at tick {}", helper.getTick());
-            restoreMobSpawning(terrain, server, doMobSpawningWas);
+            exitOnce.run();
         });
     }
 
