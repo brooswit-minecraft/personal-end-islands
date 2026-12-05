@@ -10,7 +10,10 @@ public class PersonalEndIslandsMod {
     public static final String MODID = "personalendislands";
 
     public PersonalEndIslandsMod(IEventBus modEventBus) {
+        ModAttachments.register(modEventBus);
         NeoForge.EVENT_BUS.register(PlayerEventHandler.class);
         NeoForge.EVENT_BUS.register(IslandMobSpawnHandler.class);
+        NeoForge.EVENT_BUS.register(NetherFloorMobSpawnHandler.class);
+        NeoForge.EVENT_BUS.register(NetherFloorGlowstoneHandler.class);
     }
 }
