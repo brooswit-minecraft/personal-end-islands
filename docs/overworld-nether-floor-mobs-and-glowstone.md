@@ -165,8 +165,8 @@ calls `NeoForge.EVENT_BUS.post(...)` itself — glowstone and mob spawning
 both have to come from the real, unforced server tick loop driving the
 real production handlers, exactly as they would for any real player.
 
-**Result from an actual run in this environment** (~6 minutes wall time,
-2500 ticks, logged in `gametest-output.log`):
+**Result from the first real run in this environment** (~6 minutes wall
+time, 2500 ticks, logged in `gametest-output.log`):
 - Natural glowstone below Y=0: **confirmed**, observed at tick 38 —
   effectively immediate, since `NetherFloorGlowstoneHandler` fires
   deterministically off real chunk loading, not RNG tied to player
@@ -175,21 +175,106 @@ real production handlers, exactly as they would for any real player.
   2500-tick window, despite zero negative-control violations the entire
   run (no glowstone or Nether monster ever appeared above Y=0 or in the
   vanilla-preset control — containment held throughout).
-- Likely missing prerequisite, not yet root-caused further: vanilla
-  requires hostile spawns at least 24 blocks from every player
-  (`NaturalSpawner.MIN_SPAWN_DISTANCE`); whether a GameTest server's own
-  simulation/view distance around a lone `FakePlayer` keeps enough chunks
-  genuinely *ticking* (not just generated) at that distance to give
-  `NaturalSpawner.spawnForChunk` real candidates is untested and may be
-  the gap — a dedicated server with a real connected client (closer to
-  what "Zippy's sandbox" actually is) would not have this constraint.
 
-This is reported as real evidence, not claimed as full acceptance: the
-glowstone half of the ticket's "verify natural glowstone and spawns" is
-now backed by an actual unforced run; the mob half still needs either a
-longer/differently-configured run or an environment with a real connected
-player to observe naturally, which is outside what this environment can
-set up on its own.
+### Root-causing the missing mob positive (Tayne/John checkpoints)
+
+**Attempt 1 — chunk-ticking registration.** A `FakePlayerFactory` player
+added via plain `Level#addFreshEntity` joins `ServerLevel#players()` (so
+e.g. `ChunkMap#anyPlayerCloseEnoughForSpawning` sees it) but never goes
+through `PlayerList#placeNewPlayer`/`ChunkMap#updatePlayerStatus` — the
+real network-login path that registers a player's own distance-manager
+ticket. Without that ticket, `ServerChunkCache#tickChunks`'s
+`isNaturalSpawningAllowed(chunkPos)` stayed `false` for every chunk in the
+test, so `NaturalSpawner.spawnForChunk` was never invoked there at all,
+independent of light/difficulty/anything this mod's handlers do. Fixed by
+adding a `TicketType.FORCED` region ticket with `forceTicks=true` (the
+same mechanism `/forceload add` uses) over the test region in
+`generateAndForceTickChunkGrid`.
+
+**Attempt 2 — ticket-level math.** The first version of that fix passed
+`distance=radiusChunks` to `DistanceManager#addRegionTicket`, which
+actually *shrank* the entity-ticking area to about one chunk around
+center (ticket math: effective level at a chunk is `33 - distance +
+chunks-away`; entity-ticking needs that `<= 31`) — already inside
+vanilla's own 24-block minimum hostile-spawn distance from the player
+standing exactly there. Fixed to `distance = radiusChunks + 3`, confirmed
+by a diagnostic log (`isNaturalSpawningAllowed` true at both center and
+the full 3-chunk radius edge, false 10 chunks further out) and by a
+`worldSurfaceHeight(0,0) = 62` reading showing the real-position Y-sampling
+window (`NaturalSpawner.getRandomPosWithin`, uniform over
+`[minBuildHeight, worldSurfaceHeight]`) puts roughly half its draws below
+Y=0 — i.e. ticking is genuinely active over the intended area and the
+Y-distribution is not biased away from the target band either.
+
+**Result with both fixes applied:** still no natural Nether-monster
+sighting across two further full ~8-9 minute runs. Glowstone continued to
+appear within seconds every time; zero negative-control violations in any
+run. This rules out the two concrete, verifiable gaps found so far
+without resolving the underlying one.
+
+### Real connected-client attempt (per the 57343 checkpoint)
+
+Per the explicit instruction not to keep repeating the FakePlayer harness:
+set up a disposable dedicated server (`./gradlew runServer`, not
+GameTest) with `runs/server/server.properties` pointed at
+`level-type=personalendislands:nether_floor_overworld`,
+`difficulty=normal`, `online-mode=false`, `allow-flight=true` (localhost
+disposable instance only — `runs/` is gitignored, nothing here touches
+tracked production config), and connected a scripted `mineflayer` client
+(Node, offline-mode login, pre-opped via `ops.json`) as a genuine network
+player — the one path `FakePlayerFactory` cannot exercise.
+
+This surfaced two more real, environment-specific problems rather than
+mob data:
+1. The bot's persisted player data (from an earlier attempt against the
+   same disposable world) pointed its respawn at a since-discarded dynamic
+   island dimension; the server fell back to the real Overworld at the
+   stale saved coordinates, which were below `minBuildHeight` — an
+   immediate void fall, and (separately, on the very first attempt before
+   this was understood) repeated corrective `/tp` calls during what was
+   meant to be the Survival observation window tripped the vanilla
+   anti-cheat ("moved too quickly" / "floating too long" / kicked for
+   flying not being enabled).
+2. After switching to a server-authoritative landing-spot search (chained
+   `/execute if block ... unless block ...` probes read back over chat,
+   rather than trusting the client's own chunk cache), the scan was slow
+   enough — this terrain's real cavern network means most candidate
+   columns near world origin are open shafts straight through, confirmed
+   by repeated "fell out of the world" server log lines rather than a
+   quick landing — that the connection sat idle through enough of it to
+   be disconnected before a landing spot was confirmed.
+
+**Status: not resolved from this environment.** Both bot-side problems
+are solvable in principle (seed a fresh player data file instead of
+reusing one with a stale respawn point; bound/parallelize the landing
+search; or simply pick a known-solid column by reading the chunk's own
+`surface_rule` output instead of probing blindly) — but after two root
+causes already found and fixed on the FakePlayer path without closing the
+mob gap, this is the concrete, specific blocker being reported now rather
+than continuing to iterate.
+
+**What is retained, solid evidence from this investigation:**
+- Natural glowstone generation below Y=0, from a real unforced server
+  tick loop (no event posted by test code), confirmed repeatedly.
+- Both negative controls (above Y=0 in the preset; below Y=0 in a normal
+  `minecraft:overworld` generator) held clean across every FakePlayer run,
+  including the two with genuinely-active chunk ticking confirmed by
+  diagnostic.
+- The `LevelEvent.PotentialSpawns` candidate-list tests (unaffected by any
+  of the above) confirming the mob-widening logic itself adds real
+  `nether_wastes` monster data when asked.
+
+**What is not yet established:** an actual natural Nether-monster spawn
+under real, continuous server ticking. Candidate next steps, in rough
+order of likely cost: (a) a much longer FakePlayer run (tens of minutes)
+to rule out "possible but rare" versus "structurally blocked"; (b) a
+non-headless environment with a real Minecraft client and a human (or a
+more robust bot that seeds its own player data and uses a bounded,
+pre-validated landing position) connecting to this same disposable
+server; (c) tracing `NaturalSpawner.spawnForChunk`/`SpawnPlacements`
+candidate selection versus rejection directly (per the 57343 checkpoint)
+with added server-side instrumentation, which this environment can do but
+has not yet attempted.
 
 ## Outstanding acceptance item
 

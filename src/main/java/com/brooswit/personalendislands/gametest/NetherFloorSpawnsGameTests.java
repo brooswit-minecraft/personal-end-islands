@@ -18,6 +18,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.TicketType;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
@@ -370,14 +371,48 @@ public final class NetherFloorSpawnsGameTests {
         return player;
     }
 
-    /** Forces real generation of every chunk in a square grid around {@code center}, same call IslandGameTests/above use. */
-    private static void generateChunkGrid(ServerLevel level, BlockPos center, int radiusChunks) {
+    /**
+     * Forces real generation of every chunk in a square grid around {@code center}
+     * (same call IslandGameTests/above use), then adds a {@code TicketType.FORCED}
+     * region ticket with {@code forceTicks=true} over the same area.
+     *
+     * <p>Root cause of the first natural-run attempt seeing no Nether monster: a
+     * {@code FakePlayerFactory} player added via plain {@code Level#addFreshEntity}
+     * joins {@code ServerLevel#players()} (so e.g. {@code ChunkMap#anyPlayerCloseEnoughForSpawning}
+     * sees it), but never goes through {@code PlayerList#placeNewPlayer} / {@code ChunkMap#updatePlayerStatus}
+     * -- the real network-login path that registers a player's own distance-manager
+     * ticket. Without that ticket, {@code ServerChunkCache#tickChunks}'s
+     * {@code isNaturalSpawningAllowed(chunkPos)} (= {@code EntityTickList#canPositionTick},
+     * gated on the chunk's distance-manager level) stays false for every chunk here,
+     * so {@code NaturalSpawner.spawnForChunk} is simply never invoked for them --
+     * independent of light level, difficulty, or anything this mod's own handlers
+     * do. A forced ticket with {@code forceTicks=true} is exactly
+     * {@code ServerChunkCache}'s other, player-independent path to the same ticking
+     * state (the same mechanism {@code /forceload add} uses), confirmed against
+     * its {@code tickChunks()} source: {@code (isNaturalSpawningAllowed(pos) &&
+     * anyPlayerCloseEnoughForSpawning(pos)) || distanceManager.shouldForceTicks(pos)}.
+     *
+     * <p>{@code DistanceManager#addRegionTicket}'s own {@code distance} parameter
+     * is subtracted from the ticket's base level ({@code ChunkLevel.byStatus(FullChunkStatus.FULL) == 33}),
+     * and that result is the level AT the ticket's own chunk -- level then
+     * increases (less loaded) by 1 per chunk of propagation distance away from
+     * it. {@code ChunkLevel.ENTITY_TICKING_LEVEL == 31}, so reaching
+     * entity-ticking {@code radiusChunks} chunks away from center requires
+     * {@code 33 - distance + radiusChunks <= 31}, i.e. {@code distance >= radiusChunks + 2}
+     * -- passing {@code distance=radiusChunks} (an earlier attempt) instead
+     * shrinks the entity-ticking area to within about one chunk of center,
+     * which is already inside vanilla's own 24-block minimum hostile-spawn
+     * distance from the player standing exactly there.
+     */
+    private static void generateAndForceTickChunkGrid(ServerLevel level, BlockPos center, int radiusChunks) {
         ChunkPos centerChunk = new ChunkPos(center);
         for (int dx = -radiusChunks; dx <= radiusChunks; dx++) {
             for (int dz = -radiusChunks; dz <= radiusChunks; dz++) {
                 level.getChunkSource().getChunk(centerChunk.x + dx, centerChunk.z + dz, ChunkStatus.FULL, true);
             }
         }
+        int ticketDistance = radiusChunks + 3;
+        level.getChunkSource().addRegionTicket(TicketType.FORCED, centerChunk, ticketDistance, centerChunk, true);
     }
 
     private static boolean regionHasGlowstone(ServerLevel level, BlockPos center, int radiusChunks, int minY, int maxYExclusive) {
@@ -402,6 +437,16 @@ public final class NetherFloorSpawnsGameTests {
         List<Entity> found = level.getEntities((Entity) null, box,
                 e -> NETHER_MONSTER_TYPE_IDS.contains(BuiltInRegistries.ENTITY_TYPE.getKey(e.getType())));
         return !found.isEmpty();
+    }
+
+    /** Diagnostic only, used in the failure message: any hostile mob at all (vanilla Overworld's own or ours), not just the Nether types this slice adds. */
+    private static List<ResourceLocation> regionMonsterTypeIds(ServerLevel level, BlockPos center, int radiusChunks, int minY, int maxYExclusive) {
+        int r = radiusChunks * 16 + 15;
+        AABB box = new AABB(
+                center.getX() - r, minY, center.getZ() - r,
+                center.getX() + r, maxYExclusive, center.getZ() + r);
+        return level.getEntities((Entity) null, box, e -> e.getType().getCategory() == MobCategory.MONSTER)
+                .stream().map(e -> BuiltInRegistries.ENTITY_TYPE.getKey(e.getType())).toList();
     }
 
     /**
@@ -430,9 +475,16 @@ public final class NetherFloorSpawnsGameTests {
         BlockPos vanillaBelowZeroCenter = new BlockPos(0, -40, 0);
         int radiusChunks = 3;
 
-        generateChunkGrid(terrain, belowZeroCenter, radiusChunks);
-        generateChunkGrid(terrain, aboveZeroCenter, radiusChunks);
-        generateChunkGrid(vanilla, vanillaBelowZeroCenter, radiusChunks);
+        generateAndForceTickChunkGrid(terrain, belowZeroCenter, radiusChunks);
+        generateAndForceTickChunkGrid(terrain, aboveZeroCenter, radiusChunks);
+        generateAndForceTickChunkGrid(vanilla, vanillaBelowZeroCenter, radiusChunks);
+
+        LOGGER.info("MINECRAFT-605 natural-run diagnostic: isNaturalSpawningAllowed center={}, edge={}, farOutside={}; worldSurfaceHeight(0,0)={}, minBuildHeight={}",
+                terrain.isNaturalSpawningAllowed(new ChunkPos(belowZeroCenter)),
+                terrain.isNaturalSpawningAllowed(new ChunkPos(new BlockPos(belowZeroCenter.getX() + radiusChunks * 16, belowZeroCenter.getY(), belowZeroCenter.getZ()))),
+                terrain.isNaturalSpawningAllowed(new ChunkPos(new BlockPos(belowZeroCenter.getX() + (radiusChunks + 10) * 16, belowZeroCenter.getY(), belowZeroCenter.getZ()))),
+                terrain.getChunkSource().getChunk(0, 0, ChunkStatus.FULL, true).getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, 0, 0),
+                terrain.getMinBuildHeight());
 
         newSurvivalFakePlayer(terrain, "NaturalRunPositive", belowZeroCenter);
         newSurvivalFakePlayer(terrain, "NaturalRunAboveZeroControl", aboveZeroCenter);
@@ -463,7 +515,9 @@ public final class NetherFloorSpawnsGameTests {
             }
             if (!sawGlowstone.get() || !sawNetherMonster.get()) {
                 throw new GameTestAssertException("still waiting -- glowstone observed: " + sawGlowstone.get()
-                        + ", nether monster observed: " + sawNetherMonster.get());
+                        + ", nether monster observed: " + sawNetherMonster.get()
+                        + ", any MONSTER-category entity currently present below Y=0: "
+                        + regionMonsterTypeIds(terrain, belowZeroCenter, radiusChunks, terrain.getMinBuildHeight(), 0));
             }
         });
     }
