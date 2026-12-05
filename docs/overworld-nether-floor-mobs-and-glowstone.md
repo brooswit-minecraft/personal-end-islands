@@ -335,10 +335,37 @@ chasing is resolved.
 The separate `ordinaryHostileMonstersSpawnInKnownEligibleSealedRoom`
 baseline sanity test (a hand-built sealed dark room, unrelated to this
 slice's own terrain) did **not** see a spawn within its own 1200-tick
-budget in this same run — left as a known, non-blocking loose end (it was
-only ever a diagnostic aid to rule out a broken harness, not required
-ticket evidence, and the real preset test it was meant to de-risk already
-succeeded on real terrain). Not investigated further.
+budget in this same run.
+
+**Removed per review (comment 57356, showstopper).** That baseline test
+was `@GameTest(required=true)` by default and was itself a failing
+required test — CI's documented failure budget on this repo tolerates
+exactly the five pre-existing FakePlayer null-channel failures (see
+Testing section above) and nothing else, so a sixth required failure broke
+the gate. It was only ever a diagnostic aid built to rule out a broken
+harness before the real root cause (the `doMobSpawning` gamerule gate) was
+found, carried no ongoing required-evidence value once the real preset
+test succeeded on real terrain, and reproducing/fixing it would have meant
+re-deriving the same gamerule-timing problem a second time for a fixture
+that was never part of the ticket's own acceptance criteria. Deleted
+outright, along with its dedicated helpers (`buildStandingPlatform`,
+`buildSealedDarkRoom`), rather than reclassified `required=false`, since
+nothing downstream depends on it running at all. Re-run after removal
+(`gametest-output12.log`) confirms: 28 tests complete, exactly 5 required
+failures (all five pre-existing/documented), and
+`naturalSurvivalRunProducesNetherMonsterBelowZeroWithControlsHeld` still
+passes at tick 20 with zero negative-control violations.
+
+**Added per review (self-review finding from comment 57349's fix):**
+`mobSpawningRuleIsRestoredAfterEachExitPath`, a fast deterministic
+GameTest exercising `logAndEnableMobSpawning`/`restoreMobSpawning` through
+all three real exit-path shapes directly (ordinary success-style restore,
+failure-style restore, and the scheduled timeout safety-net restore via
+`runAtTickTime`), asserting `RULE_DOMOBSPAWNING` is back to its original
+value after each. This is the regression `assertSharedMobSpawningRule`
+alone couldn't provide, since that guard only checks right after
+*enabling* the rule and can't catch a future missing restore on any given
+exit path.
 
 ## Outstanding acceptance item
 

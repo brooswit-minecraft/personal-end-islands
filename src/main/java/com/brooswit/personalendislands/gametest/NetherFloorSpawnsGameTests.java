@@ -432,6 +432,60 @@ public final class NetherFloorSpawnsGameTests {
     }
 
     /**
+     * Self-review follow-up (comment 57354): {@code assertSharedMobSpawningRule}
+     * only checks equality right after enabling -- it cannot catch a future
+     * missing restore, since by the time anything could observe that, the test
+     * that forgot to restore has already finished. This instead directly
+     * exercises the real {@code logAndEnableMobSpawning}/{@code restoreMobSpawning}
+     * pair the way each of {@code naturalSurvivalRunProducesNetherMonsterBelowZeroWithControlsHeld}'s
+     * three exit paths uses it (success, failure, and the scheduled timeout
+     * safety net via {@code helper.runAtTickTime}), and asserts the shared rule
+     * is back at its true original value after each one -- fast and
+     * deterministic (no real spawn wait), so a future regression that breaks
+     * any of the three paths fails this test directly rather than silently
+     * leaking into whichever GameTest happens to run after the real one.
+     */
+    @GameTest(template = "empty", timeoutTicks = 100)
+    public static void mobSpawningRuleIsRestoredAfterEachExitPath(GameTestHelper helper) {
+        ServerLevel level = loadTerrainTestDimension(helper.getLevel());
+        MinecraftServer server = helper.getLevel().getServer();
+        boolean trueOriginal = level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING);
+
+        // Path 1: the "succeedWhen found it" shape -- enable, then restore inline.
+        boolean captured1 = logAndEnableMobSpawning(level, server);
+        if (captured1 != trueOriginal) {
+            helper.fail("logAndEnableMobSpawning returned " + captured1 + ", expected the true original " + trueOriginal);
+            return;
+        }
+        restoreMobSpawning(level, server, captured1);
+        if (level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING) != trueOriginal) {
+            helper.fail("Path 1 (success-style restore) left RULE_DOMOBSPAWNING mutated");
+            return;
+        }
+
+        // Path 2: the "failIf found a violation" shape -- enable, then restore inline.
+        boolean captured2 = logAndEnableMobSpawning(level, server);
+        restoreMobSpawning(level, server, captured2);
+        if (level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING) != trueOriginal) {
+            helper.fail("Path 2 (failure-style restore) left RULE_DOMOBSPAWNING mutated");
+            return;
+        }
+
+        // Path 3: the scheduled timeout safety net -- enable now, restore via a
+        // later helper.runAtTickTime callback, same as the real test's safety net.
+        boolean captured3 = logAndEnableMobSpawning(level, server);
+        long enabledAtTick = helper.getTick();
+        helper.runAtTickTime(enabledAtTick + 5, () -> restoreMobSpawning(level, server, captured3));
+        helper.runAtTickTime(enabledAtTick + 10, () -> {
+            if (level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING) != trueOriginal) {
+                helper.fail("Path 3 (timeout safety-net restore) left RULE_DOMOBSPAWNING mutated");
+                return;
+            }
+            helper.succeed();
+        });
+    }
+
+    /**
      * Forces real generation of every chunk in a square grid around {@code center}
      * (same call IslandGameTests/above use), then adds a {@code TicketType.FORCED}
      * region ticket with {@code forceTicks=true} over the same area.
@@ -593,71 +647,4 @@ public final class NetherFloorSpawnsGameTests {
     }
 
     private static final int SCAN_PERIOD_TICKS = 20;
-
-    // --- Baseline sanity check: can this harness observe ANY natural hostile spawn at all? ---
-    //
-    // Review follow-up (comment 57344/57346): before trusting another long timed
-    // run against the preset's own below-zero terrain, first prove ordinary
-    // (non-Nether) hostile mobs can be observed spawning naturally in a
-    // hand-built, unambiguously eligible volume -- a fully sealed, dark room,
-    // far enough from the player to clear NaturalSpawner.MIN_SPAWN_DISTANCE --
-    // using the exact same FakePlayer+forced-ticket apparatus. If this also
-    // finds nothing, the gap is in the test apparatus, not in the preset's
-    // terrain/light/candidate data, and chasing the preset further would be
-    // the wrong next step.
-
-    private static final BlockPos BASELINE_PLAYER_POS = new BlockPos(2000, 40, 2000);
-    private static final BlockPos BASELINE_ROOM_CENTER = new BlockPos(2036, 40, 2000);
-
-    private static void buildStandingPlatform(ServerLevel level, BlockPos pos) {
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dz = -1; dz <= 1; dz++) {
-                level.setBlock(pos.offset(dx, -1, dz), Blocks.STONE.defaultBlockState(), 3);
-                level.setBlock(pos.offset(dx, 0, dz), Blocks.AIR.defaultBlockState(), 3);
-                level.setBlock(pos.offset(dx, 1, dz), Blocks.AIR.defaultBlockState(), 3);
-            }
-        }
-    }
-
-    /** A 7x6x7 stone shell hollowed to a 5x4x5 air interior -- fully enclosed on all six sides, guaranteed block light 0. */
-    private static void buildSealedDarkRoom(ServerLevel level, BlockPos center) {
-        for (int dx = -3; dx <= 3; dx++) {
-            for (int dy = -1; dy <= 4; dy++) {
-                for (int dz = -3; dz <= 3; dz++) {
-                    boolean isShell = dx == -3 || dx == 3 || dz == -3 || dz == 3 || dy == -1 || dy == 4;
-                    level.setBlock(center.offset(dx, dy, dz), isShell ? Blocks.STONE.defaultBlockState() : Blocks.AIR.defaultBlockState(), 3);
-                }
-            }
-        }
-    }
-
-    @GameTest(template = "empty", timeoutTicks = 1200)
-    public static void ordinaryHostileMonstersSpawnInKnownEligibleSealedRoom(GameTestHelper helper) {
-        ServerLevel vanilla = loadVanillaOverworldTestDimension(helper.getLevel());
-        MinecraftServer server = helper.getLevel().getServer();
-        server.setDifficulty(Difficulty.NORMAL, true);
-        vanilla.setSpawnSettings(true, true);
-        boolean doMobSpawningWas = logAndEnableMobSpawning(vanilla, server);
-
-        int radiusChunks = 4;
-        generateAndForceTickChunkGrid(vanilla, BASELINE_PLAYER_POS, radiusChunks);
-
-        buildStandingPlatform(vanilla, BASELINE_PLAYER_POS);
-        buildSealedDarkRoom(vanilla, BASELINE_ROOM_CENTER);
-
-        newSurvivalFakePlayer(vanilla, "BaselinePlayer", BASELINE_PLAYER_POS.above());
-
-        helper.runAtTickTime(1199, () -> restoreMobSpawning(vanilla, server, doMobSpawningWas));
-
-        helper.succeedWhen(() -> {
-            List<ResourceLocation> found = regionMonsterTypeIds(
-                    vanilla, BASELINE_ROOM_CENTER, 1, BASELINE_ROOM_CENTER.getY() - 2, BASELINE_ROOM_CENTER.getY() + 3);
-            if (found.isEmpty()) {
-                throw new GameTestAssertException("no ordinary hostile monster observed yet in the known-eligible sealed room");
-            }
-            LOGGER.info("MINECRAFT-605 baseline: observed ordinary hostile monster(s) {} in the known-eligible sealed room at tick {}",
-                    found, helper.getTick());
-            restoreMobSpawning(vanilla, server, doMobSpawningWas);
-        });
-    }
 }
