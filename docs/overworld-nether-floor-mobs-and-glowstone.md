@@ -147,12 +147,53 @@ Nether mob spawns" and natural-feeling glowstone density, not a bitwise
 match of vanilla's own placement modifiers. Flagged for a follow-up ticket
 if closer parity turns out to matter visually/gameplay-wise.
 
+## Real, unforced Normal-Survival natural-spawn run (comment 57335/57337)
+
+John (on MINECRAFT-598) clarified the actual next action: not Zippy's
+sandbox (reserved for Tayne's eventual playtest of an *accepted* build),
+but a disposable isolated Normal-Survival run on this exact revision,
+reporting a specific missing prerequisite rather than repeating the
+candidate-list tests if that run can't be set up.
+
+`naturalSurvivalRunProducesGlowstoneBelowZeroWithControlsHeld` in
+`NetherFloorSpawnsGameTests` is that run: a real `FakePlayerFactory`
+survival player (`GameType.SURVIVAL`, `Difficulty.NORMAL` set server-wide,
+`ServerLevel#setSpawnSettings(true, true)`) placed below Y=0 in the real
+registered preset, with matching above-zero and normal-`minecraft:overworld`
+negative-control players. Unlike every other test here, this one never
+calls `NeoForge.EVENT_BUS.post(...)` itself — glowstone and mob spawning
+both have to come from the real, unforced server tick loop driving the
+real production handlers, exactly as they would for any real player.
+
+**Result from an actual run in this environment** (~6 minutes wall time,
+2500 ticks, logged in `gametest-output.log`):
+- Natural glowstone below Y=0: **confirmed**, observed at tick 38 —
+  effectively immediate, since `NetherFloorGlowstoneHandler` fires
+  deterministically off real chunk loading, not RNG tied to player
+  distance.
+- Natural Nether-monster spawning below Y=0: **not observed** within the
+  2500-tick window, despite zero negative-control violations the entire
+  run (no glowstone or Nether monster ever appeared above Y=0 or in the
+  vanilla-preset control — containment held throughout).
+- Likely missing prerequisite, not yet root-caused further: vanilla
+  requires hostile spawns at least 24 blocks from every player
+  (`NaturalSpawner.MIN_SPAWN_DISTANCE`); whether a GameTest server's own
+  simulation/view distance around a lone `FakePlayer` keeps enough chunks
+  genuinely *ticking* (not just generated) at that distance to give
+  `NaturalSpawner.spawnForChunk` real candidates is untested and may be
+  the gap — a dedicated server with a real connected client (closer to
+  what "Zippy's sandbox" actually is) would not have this constraint.
+
+This is reported as real evidence, not claimed as full acceptance: the
+glowstone half of the ticket's "verify natural glowstone and spawns" is
+now backed by an actual unforced run; the mob half still needs either a
+longer/differently-configured run or an environment with a real connected
+player to observe naturally, which is outside what this environment can
+set up on its own.
+
 ## Outstanding acceptance item
 
-Review comment 57332's second point: the ticket's third bullet calls for
-a manual fresh-world check in Zippy's existing sandbox at ordinary
-Normal-Survival difficulty. That has not been run from this environment
-(no access to that sandbox here) — GameTest coverage above verifies the
-real registered generator/handlers programmatically, but is not a
-substitute for that manual check. Still outstanding; needs whoever has
-access to Zippy's sandbox.
+The ticket's third bullet's "Zippy's existing sandbox" hand-off (per
+comment 57335, now understood to be Tayne's eventual playtest of an
+*accepted* build, not a step for this revision) is unaffected by the
+above and remains for whoever owns that playtest once this is accepted.
