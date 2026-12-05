@@ -396,6 +396,17 @@ public final class NetherFloorSpawnsGameTests {
      * (see {@code restoreMobSpawning}) before this test ends, to avoid leaking a
      * changed rule into whichever other GameTest methods run afterward in the
      * same {@code ./gradlew runGameTestServer} process.
+     *
+     * <p>Self-review follow-up: because the rule is shared, call this exactly
+     * <b>once</b> per test (via any one of its levels), capture that single
+     * returned original value, and pass that same value to every
+     * {@code restoreMobSpawning} call for this test (including the timeout
+     * safety net) -- calling this a second time for a second level instead
+     * reads back the value this same call already mutated to {@code true},
+     * and restoring with that captured-after-mutation value last leaves the
+     * shared rule {@code true} for every later GameTest in the process.
+     * {@code assertSharedMobSpawningRule} documents/guards the sharing
+     * assumption this relies on.
      */
     private static boolean logAndEnableMobSpawning(ServerLevel level, MinecraftServer server) {
         boolean previous = level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING);
@@ -403,6 +414,17 @@ public final class NetherFloorSpawnsGameTests {
                 level.dimension().location(), previous);
         level.getGameRules().getRule(GameRules.RULE_DOMOBSPAWNING).set(true, server);
         return previous;
+    }
+
+    /** Regression guard for the sharing assumption {@code logAndEnableMobSpawning}'s Javadoc relies on. */
+    private static void assertSharedMobSpawningRule(ServerLevel a, ServerLevel b) {
+        boolean aValue = a.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING);
+        boolean bValue = b.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING);
+        if (aValue != bValue) {
+            throw new GameTestAssertException("Assumption violated: RULE_DOMOBSPAWNING is not shared between "
+                    + a.dimension().location() + " (" + aValue + ") and " + b.dimension().location() + " (" + bValue
+                    + ") -- each level needs its own enable/restore, not one shared call.");
+        }
     }
 
     private static void restoreMobSpawning(ServerLevel level, MinecraftServer server, boolean previous) {
@@ -505,8 +527,11 @@ public final class NetherFloorSpawnsGameTests {
         server.setDifficulty(Difficulty.NORMAL, true);
         terrain.setSpawnSettings(true, true);
         vanilla.setSpawnSettings(true, true);
-        boolean terrainDoMobSpawningWas = logAndEnableMobSpawning(terrain, server);
-        boolean vanillaDoMobSpawningWas = logAndEnableMobSpawning(vanilla, server);
+        // RULE_DOMOBSPAWNING is one shared server-wide rule (see logAndEnableMobSpawning's
+        // Javadoc) -- enable it exactly once, via terrain, and restore that same single
+        // captured value everywhere below. assertSharedMobSpawningRule guards the assumption.
+        boolean doMobSpawningWas = logAndEnableMobSpawning(terrain, server);
+        assertSharedMobSpawningRule(terrain, vanilla);
 
         BlockPos belowZeroCenter = new BlockPos(0, -40, 0);
         BlockPos aboveZeroCenter = new BlockPos(400, 80, 400);
@@ -537,10 +562,7 @@ public final class NetherFloorSpawnsGameTests {
         // SCAN_PERIOD_TICKS keeps the server at real speed.
         // Safety-net restore in case this test times out without hitting either
         // branch below (both branches also restore inline, right before they resolve).
-        helper.runAtTickTime(2499, () -> {
-            restoreMobSpawning(terrain, server, terrainDoMobSpawningWas);
-            restoreMobSpawning(vanilla, server, vanillaDoMobSpawningWas);
-        });
+        helper.runAtTickTime(2499, () -> restoreMobSpawning(terrain, server, doMobSpawningWas));
 
         helper.failIf(() -> {
             if (helper.getTick() % SCAN_PERIOD_TICKS != 0) {
@@ -553,8 +575,7 @@ public final class NetherFloorSpawnsGameTests {
             if (!violatesAboveZero && !violatesVanilla) {
                 throw new GameTestAssertException("no negative-control violation yet");
             }
-            restoreMobSpawning(terrain, server, terrainDoMobSpawningWas);
-            restoreMobSpawning(vanilla, server, vanillaDoMobSpawningWas);
+            restoreMobSpawning(terrain, server, doMobSpawningWas);
         });
 
         helper.succeedWhen(() -> {
@@ -567,8 +588,7 @@ public final class NetherFloorSpawnsGameTests {
                         + regionMonsterTypeIds(terrain, belowZeroCenter, radiusChunks, terrain.getMinBuildHeight(), 0));
             }
             LOGGER.info("MINECRAFT-605 natural-run: observed a real natural nether monster below Y=0 at tick {}", helper.getTick());
-            restoreMobSpawning(terrain, server, terrainDoMobSpawningWas);
-            restoreMobSpawning(vanilla, server, vanillaDoMobSpawningWas);
+            restoreMobSpawning(terrain, server, doMobSpawningWas);
         });
     }
 
