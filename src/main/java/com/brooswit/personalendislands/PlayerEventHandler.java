@@ -9,9 +9,12 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.portal.DimensionTransition;
@@ -23,6 +26,7 @@ import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerRespawnPositionEvent;
 import net.neoforged.neoforge.event.tick.PlayerTickEvent;
 
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -315,9 +319,8 @@ public final class PlayerEventHandler {
      * Where the island's exit fountain should send a player: their most
      * recently used Overworld Nether portal, if that exact portal is still
      * lit (not extinguished/broken/missing) and has a safe spot to arrive
-     * just outside it; otherwise vanilla's own bed-then-world-spawn
-     * fallback ({@code findRespawnPositionAndUseSpawnBlock} is exactly that
-     * fallback, already used before this feature existed).
+     * just outside it; otherwise a bed-then-world-spawn fallback restricted
+     * to the Overworld (see {@link #resolveBedOrOverworldSpawn}).
      */
     public static DimensionTransition resolveFountainExit(ServerPlayer player) {
         MinecraftServer server = player.getServer();
@@ -335,17 +338,59 @@ public final class PlayerEventHandler {
                 }
             }
         }
-        return player.findRespawnPositionAndUseSpawnBlock(false, DimensionTransition.PLAY_PORTAL_SOUND);
+        return resolveBedOrOverworldSpawn(player);
     }
 
     /**
-     * A horizontal neighbor of the portal block that isn't itself part of
-     * the portal, with room to stand -- arriving here instead of inside the
-     * portal block is what avoids an immediate bounce back to the island.
+     * Bed-then-world-spawn fallback, restricted to the Overworld (review
+     * finding, Jira 57323/57324): vanilla's own
+     * {@code findRespawnPositionAndUseSpawnBlock} resolves generically off
+     * {@code getRespawnDimension()}/{@code getRespawnPosition()}, which can
+     * be a charged Nether respawn anchor -- using that here would route a
+     * fountain exit into the Nether, and (worse) spend the anchor's charge
+     * as a side effect of what is only an exit-point lookup, not an actual
+     * death respawn. This never touches the player's own saved death
+     * respawn point (anchor or bed, in whichever dimension) at all --
+     * only reads it, and only when it's actually an Overworld bed.
+     */
+    private static DimensionTransition resolveBedOrOverworldSpawn(ServerPlayer player) {
+        MinecraftServer server = player.getServer();
+        ServerLevel overworld = server.getLevel(Level.OVERWORLD);
+        if (player.getRespawnDimension() == Level.OVERWORLD) {
+            BlockPos bedPos = player.getRespawnPosition();
+            if (bedPos != null) {
+                BlockState bedState = overworld.getBlockState(bedPos);
+                if (bedState.getBlock() instanceof BedBlock && BedBlock.canSetSpawn(overworld)) {
+                    Optional<Vec3> standUp = BedBlock.findStandUpPosition(
+                            EntityType.PLAYER, overworld, bedPos, bedState.getValue(BedBlock.FACING), player.getRespawnAngle());
+                    if (standUp.isPresent()) {
+                        return new DimensionTransition(
+                                overworld, standUp.get(), Vec3.ZERO, player.getRespawnAngle(), 0.0F, DimensionTransition.PLAY_PORTAL_SOUND);
+                    }
+                }
+            }
+        }
+        return new DimensionTransition(overworld, player, DimensionTransition.PLAY_PORTAL_SOUND);
+    }
+
+    /**
+     * A horizontal neighbor of the portal's BASE row (review finding, Jira
+     * 57323): a prior version searched only beside the touched row, so
+     * entering a full-height lit portal with feet in its upper row could
+     * skip a safe landing at the base. Scans straight down the portal's own
+     * column first -- a vanilla Nether portal frame is always a single
+     * vertical column of NETHER_PORTAL blocks, so this always lands on the
+     * lowest one -- then searches beside that base, not the touched block,
+     * for room to stand. Arriving here instead of inside the portal block
+     * is what avoids an immediate bounce back to the island.
      */
     private static Vec3 findSafeGroundOutsidePortal(ServerLevel level, BlockPos portalPos) {
+        BlockPos base = portalPos;
+        while (level.getBlockState(base.below()).is(Blocks.NETHER_PORTAL)) {
+            base = base.below();
+        }
         for (Direction direction : Direction.Plane.HORIZONTAL) {
-            BlockPos candidate = portalPos.relative(direction);
+            BlockPos candidate = base.relative(direction);
             if (isSafeStandingSpot(level, candidate)) {
                 return Vec3.atBottomCenterOf(candidate);
             }

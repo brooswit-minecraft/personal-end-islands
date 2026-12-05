@@ -26,6 +26,7 @@ import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.RespawnAnchorBlock;
 import net.minecraft.world.level.block.state.properties.BedPart;
 import net.minecraft.world.level.portal.DimensionTransition;
 import net.neoforged.neoforge.common.NeoForge;
@@ -896,6 +897,102 @@ public final class IslandGameTests {
         BlockPos spawnPos = overworld.getSharedSpawnPos();
         if (Math.abs(landedWithNeither.getX() - spawnPos.getX()) > 16 || Math.abs(landedWithNeither.getZ() - spawnPos.getZ()) > 16) {
             throw new GameTestAssertException("Missing portal and missing respawn point did not fall back to world spawn, landed at " + landedWithNeither);
+        }
+
+        helper.succeed();
+    }
+
+    /**
+     * Review finding (Jira 57323): findSafeGroundOutsidePortal only checked
+     * the Y of the TOUCHED portal block. A full-height lit portal entered
+     * with feet in its upper row could therefore be skipped even when the
+     * lower row has a perfectly safe landing -- rememberLastPortal always
+     * records whichever row the player's own feet actually touched, not
+     * necessarily the base.
+     */
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void fountainExitLandsAtPortalBaseAfterUpperRowEntry(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel();
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ServerPlayer player = newFakePlayer(overworld, "IslandTestUpperRowEntry");
+
+        // A full-height (3-tall) lit portal column.
+        BlockPos base = origin.offset(0, 0, 160);
+        overworld.setBlock(base, Blocks.NETHER_PORTAL.defaultBlockState(), 2);
+        overworld.setBlock(base.above(), Blocks.NETHER_PORTAL.defaultBlockState(), 2);
+        overworld.setBlock(base.above(2), Blocks.NETHER_PORTAL.defaultBlockState(), 2);
+        // Safe floor only at the BASE row's neighbors -- a version that
+        // searched beside the touched (upper) row instead of the base
+        // would find nothing here and wrongly fall through to bed/spawn.
+        for (Direction direction : Direction.Plane.HORIZONTAL) {
+            overworld.setBlock(base.relative(direction).below(), Blocks.STONE.defaultBlockState(), 2);
+        }
+
+        // Remember the UPPER row, exactly as entering with feet there
+        // would (rememberLastPortal always records whichever row the
+        // player's feet actually touched).
+        PlayerEventHandler.rememberLastPortal(player, base.above(2));
+
+        DimensionTransition dt = PlayerEventHandler.resolveFountainExit(player);
+        if (dt.newLevel() != overworld) {
+            throw new GameTestAssertException("Fountain exit after upper-row entry did not target the Overworld");
+        }
+        BlockPos landed = BlockPos.containing(dt.pos());
+        if (overworld.getBlockState(landed).is(Blocks.NETHER_PORTAL)) {
+            throw new GameTestAssertException("Fountain exit landed inside the portal block itself -- would bounce straight back");
+        }
+        if (landed.distManhattan(base) > 2) {
+            throw new GameTestAssertException("Fountain exit after upper-row entry did not land beside the portal's base, landed at " + landed);
+        }
+
+        helper.succeed();
+    }
+
+    /**
+     * Review finding (Jira 57323): the generic vanilla bed/spawn fallback
+     * resolves off the player's own getRespawnDimension()/getRespawnPosition(),
+     * which can be a charged Nether respawn anchor -- routing the fountain
+     * exit into the Nether and spending the anchor's charge as a side
+     * effect of what should only be a read-only exit-point lookup. With no
+     * usable portal and no Overworld bed, the fountain must still go to
+     * Overworld world spawn, and the player's own saved death-respawn
+     * point (the anchor, its position, and its charge) must be completely
+     * untouched.
+     */
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void fountainFallsBackToOverworldSpawnNotChargedNetherAnchor(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel();
+        MinecraftServer server = overworld.getServer();
+        ServerLevel nether = server.getLevel(Level.NETHER);
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ServerPlayer player = newFakePlayer(overworld, "IslandTestAnchorNotUsed");
+
+        // Literal valid Y: origin.getY() here is this GameTest structure's
+        // own placement height (observed around -60), which is below the
+        // Nether's valid build range (0..256, unlike the Overworld's
+        // -64..320) -- setBlock there would silently no-op, leaving
+        // void_air (confirmed: this exact mistake happened once already
+        // in this file's Y=0 boundary test, and a second time here).
+        BlockPos anchorPos = new BlockPos(origin.getX(), 64, origin.getZ() + 170);
+        nether.setBlock(anchorPos, Blocks.RESPAWN_ANCHOR.defaultBlockState().setValue(RespawnAnchorBlock.CHARGE, 1), 2);
+        player.setRespawnPosition(Level.NETHER, anchorPos, 0.0F, false, false);
+
+        DimensionTransition dt = PlayerEventHandler.resolveFountainExit(player);
+        if (dt.newLevel() != overworld) {
+            throw new GameTestAssertException(
+                    "Fallback with only a charged Nether anchor did not target the Overworld, targeted " + dt.newLevel().dimension().location());
+        }
+        BlockPos landed = BlockPos.containing(dt.pos());
+        BlockPos spawnPos = overworld.getSharedSpawnPos();
+        if (Math.abs(landed.getX() - spawnPos.getX()) > 16 || Math.abs(landed.getZ() - spawnPos.getZ()) > 16) {
+            throw new GameTestAssertException("Fallback with only a charged Nether anchor did not land near Overworld world spawn, landed at " + landed);
+        }
+
+        if (player.getRespawnDimension() != Level.NETHER || !anchorPos.equals(player.getRespawnPosition())) {
+            throw new GameTestAssertException("Fountain fallback altered the player's saved death-respawn point");
+        }
+        if (nether.getBlockState(anchorPos).getValue(RespawnAnchorBlock.CHARGE) != 1) {
+            throw new GameTestAssertException("Fountain fallback discharged the respawn anchor's charge");
         }
 
         helper.succeed();
