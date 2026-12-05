@@ -11,6 +11,7 @@ public class PersonalEndIslandsMod {
 
     public PersonalEndIslandsMod(IEventBus modEventBus) {
         ModAttachments.register(modEventBus);
+        ModBiomeSources.register(modEventBus);
         NeoForge.EVENT_BUS.register(PlayerEventHandler.class);
         NeoForge.EVENT_BUS.register(IslandMobSpawnHandler.class);
         NeoForge.EVENT_BUS.register(NetherFloorMobSpawnHandler.class);
