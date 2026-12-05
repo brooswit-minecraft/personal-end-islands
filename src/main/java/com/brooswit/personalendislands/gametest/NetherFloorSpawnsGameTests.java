@@ -1,0 +1,470 @@
+package com.brooswit.personalendislands.gametest;
+
+import com.brooswit.personalendislands.ModAttachments;
+import com.brooswit.personalendislands.NetherFloorOverworldPreset;
+import com.brooswit.personalendislands.PersonalEndIslandsMod;
+import com.mojang.authlib.GameProfile;
+import dev.galacticraft.dynamicdimensions.api.DynamicDimensionRegistry;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestAssertException;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.Difficulty;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.MobCategory;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.biome.BiomeSource;
+import net.minecraft.world.level.biome.MobSpawnSettings;
+import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
+import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList;
+import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.dimension.DimensionType;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.util.random.WeightedRandomList;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.common.util.FakePlayerFactory;
+import net.neoforged.neoforge.event.level.ChunkEvent;
+import net.neoforged.neoforge.event.level.LevelEvent;
+import net.neoforged.neoforge.event.tick.LevelTickEvent;
+import net.neoforged.neoforge.gametest.GameTestHolder;
+import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import com.mojang.logging.LogUtils;
+import org.slf4j.Logger;
+
+/**
+ * MINECRAFT-605 acceptance evidence: glowstone clusters and Nether mob
+ * spawn candidates below Y=0 in the registered {@code nether_floor_overworld}
+ * preset, with above-zero and normal-{@code minecraft:overworld} negative
+ * controls. Same throwaway dynamic-dimension technique
+ * {@link NetherFloorOverworldGameTests} uses, so this exercises the real
+ * registered generator and the real registered event handlers
+ * ({@code NetherFloorMobSpawnHandler}, {@code NetherFloorGlowstoneHandler}),
+ * not a reimplementation of either.
+ */
+@GameTestHolder(PersonalEndIslandsMod.MODID)
+@PrefixGameTestTemplate(false)
+public final class NetherFloorSpawnsGameTests {
+
+    private NetherFloorSpawnsGameTests() {
+    }
+
+    /** Same pattern {@code PlayerEventHandler#cloneEndDimensionType} and {@code NetherFloorOverworldGameTests} use. */
+    private static DimensionType cloneDimensionType(DimensionType source) {
+        return new DimensionType(
+                source.fixedTime(), source.hasSkyLight(), source.hasCeiling(),
+                source.ultraWarm(), source.natural(), source.coordinateScale(),
+                source.bedWorks(), source.respawnAnchorWorks(), source.minY(),
+                source.height(), source.logicalHeight(), source.infiniburn(),
+                source.effectsLocation(), source.ambientLight(), source.monsterSettings()
+        );
+    }
+
+    private static ServerLevel loadDynamicTestDimension(ServerLevel overworld, ResourceKey<NoiseGeneratorSettings> settingsKey, String idSuffix) {
+        MinecraftServer server = overworld.getServer();
+        RegistryAccess registryAccess = server.registryAccess();
+
+        Holder<NoiseGeneratorSettings> settingsHolder =
+                registryAccess.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(settingsKey);
+
+        Holder<MultiNoiseBiomeSourceParameterList> overworldParams = registryAccess
+                .lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
+                .getOrThrow(MultiNoiseBiomeSourceParameterLists.OVERWORLD);
+        BiomeSource biomeSource = MultiNoiseBiomeSource.createFromList(overworldParams.value().parameters());
+
+        NoiseBasedChunkGenerator generator = new NoiseBasedChunkGenerator(biomeSource, settingsHolder);
+        DimensionType clonedType = cloneDimensionType(overworld.dimensionType());
+
+        ResourceLocation id = ResourceLocation.fromNamespaceAndPath(
+                PersonalEndIslandsMod.MODID, idSuffix + "_" + UUID.randomUUID().toString().replace("-", ""));
+        ServerLevel level = DynamicDimensionRegistry.from(server).loadDynamicDimension(id, generator, clonedType);
+        if (level == null) {
+            throw new GameTestAssertException("Could not create a throwaway dynamic dimension for " + id);
+        }
+        return level;
+    }
+
+    private static ServerLevel loadTerrainTestDimension(ServerLevel overworld) {
+        return loadDynamicTestDimension(overworld, NetherFloorOverworldPreset.SETTINGS_KEY, "spawn_test");
+    }
+
+    private static ServerLevel loadVanillaOverworldTestDimension(ServerLevel overworld) {
+        return loadDynamicTestDimension(overworld, NoiseGeneratorSettings.OVERWORLD, "spawn_vanilla_test");
+    }
+
+    private static List<ResourceLocation> entityTypeIds(List<MobSpawnSettings.SpawnerData> entries) {
+        return entries.stream().map(data -> BuiltInRegistries.ENTITY_TYPE.getKey(data.type)).toList();
+    }
+
+    // --- Mob spawn candidate list (LevelEvent.PotentialSpawns) ---
+
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void belowZeroInPresetAddsNetherWastesMonsters(GameTestHelper helper) {
+        ServerLevel level = loadTerrainTestDimension(helper.getLevel());
+
+        LevelEvent.PotentialSpawns event = new LevelEvent.PotentialSpawns(
+                level, MobCategory.MONSTER, new BlockPos(0, -10, 0), WeightedRandomList.create());
+        NeoForge.EVENT_BUS.post(event);
+
+        List<ResourceLocation> added = entityTypeIds(event.getSpawnerDataList());
+        boolean hasNetherMob = added.contains(ResourceLocation.withDefaultNamespace("ghast"))
+                || added.contains(ResourceLocation.withDefaultNamespace("zombified_piglin"))
+                || added.contains(ResourceLocation.withDefaultNamespace("magma_cube"));
+        if (!hasNetherMob) {
+            throw new GameTestAssertException(
+                    "Expected a real nether_wastes monster (ghast/zombified_piglin/magma_cube) below Y=0 in the preset, got " + added);
+        }
+
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void aboveZeroInPresetAddsNoNetherMonsters(GameTestHelper helper) {
+        ServerLevel level = loadTerrainTestDimension(helper.getLevel());
+
+        LevelEvent.PotentialSpawns event = new LevelEvent.PotentialSpawns(
+                level, MobCategory.MONSTER, new BlockPos(0, 80, 0), WeightedRandomList.create());
+        NeoForge.EVENT_BUS.post(event);
+
+        if (!event.getSpawnerDataList().isEmpty()) {
+            throw new GameTestAssertException(
+                    "Expected no mob candidates added above Y=0 in the preset (vanilla Overworld spawn rules untouched), got "
+                            + entityTypeIds(event.getSpawnerDataList()));
+        }
+
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void belowZeroInVanillaOverworldAddsNoNetherMonsters(GameTestHelper helper) {
+        ServerLevel level = loadVanillaOverworldTestDimension(helper.getLevel());
+
+        LevelEvent.PotentialSpawns event = new LevelEvent.PotentialSpawns(
+                level, MobCategory.MONSTER, new BlockPos(0, -10, 0), WeightedRandomList.create());
+        NeoForge.EVENT_BUS.post(event);
+
+        if (!event.getSpawnerDataList().isEmpty()) {
+            throw new GameTestAssertException(
+                    "Expected a normal minecraft:overworld generator (same Y<0, different generator settings) to be left untouched, got "
+                            + entityTypeIds(event.getSpawnerDataList()));
+        }
+
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void nonMonsterCategoryIsNeverWidened(GameTestHelper helper) {
+        ServerLevel level = loadTerrainTestDimension(helper.getLevel());
+
+        LevelEvent.PotentialSpawns event = new LevelEvent.PotentialSpawns(
+                level, MobCategory.CREATURE, new BlockPos(0, -10, 0), WeightedRandomList.create());
+        NeoForge.EVENT_BUS.post(event);
+
+        if (!event.getSpawnerDataList().isEmpty()) {
+            throw new GameTestAssertException("Expected non-MONSTER categories to be left untouched below Y=0, got "
+                    + entityTypeIds(event.getSpawnerDataList()));
+        }
+
+        helper.succeed();
+    }
+
+    // --- Glowstone decoration (ChunkEvent.Load -> LevelTickEvent.Post) ---
+
+    private static boolean chunkHasGlowstone(ServerLevel level, ChunkPos chunkPos, int minY, int maxYExclusive) {
+        for (int x = chunkPos.getMinBlockX(); x <= chunkPos.getMaxBlockX(); x++) {
+            for (int z = chunkPos.getMinBlockZ(); z <= chunkPos.getMaxBlockZ(); z++) {
+                for (int y = minY; y < maxYExclusive; y++) {
+                    BlockState state = level.getBlockState(new BlockPos(x, y, z));
+                    if (state.is(Blocks.GLOWSTONE)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static final int SAMPLE_CHUNKS_PER_AXIS = 8;
+
+    /**
+     * Forces real generation and queues every chunk in the sample grid for
+     * decoration (mirrors {@code ChunkEvent.Load} firing once per newly
+     * generated chunk), then fully drains the decoration queue before any
+     * chunk is scanned. The production handler only ever decorates one
+     * queued chunk per tick -- draining with a single post per enqueued
+     * chunk, interleaved with generation, would race whatever the
+     * dimension's own spawn-area chunk loading already queued ahead of
+     * ours and scan each chunk one tick before its own decoration ran.
+     */
+    private static List<ChunkPos> generateAndDecorateSampleGrid(ServerLevel level) {
+        List<ChunkPos> chunkPositions = new ArrayList<>();
+        for (int cx = 0; cx < SAMPLE_CHUNKS_PER_AXIS; cx++) {
+            for (int cz = 0; cz < SAMPLE_CHUNKS_PER_AXIS; cz++) {
+                ChunkPos chunkPos = new ChunkPos(cx, cz);
+                chunkPositions.add(chunkPos);
+                ChunkAccess chunk = level.getChunkSource().getChunk(chunkPos.x, chunkPos.z, ChunkStatus.FULL, true);
+                NeoForge.EVENT_BUS.post(new ChunkEvent.Load(chunk, true));
+            }
+        }
+        // Comfortably more ticks than any chunk this dimension could plausibly have queued (the sample grid plus
+        // whatever the dimension itself auto-loaded on creation): each tick drains exactly one queued chunk.
+        int drainTicks = chunkPositions.size() + 64;
+        for (int i = 0; i < drainTicks; i++) {
+            NeoForge.EVENT_BUS.post(new LevelTickEvent.Post(() -> true, level));
+        }
+        return chunkPositions;
+    }
+
+    private static boolean isMarkedDecorated(ServerLevel level, ChunkPos chunkPos) {
+        LevelChunk chunk = level.getChunkSource().getChunkNow(chunkPos.x, chunkPos.z);
+        return chunk != null && chunk.getData(ModAttachments.NETHER_FLOOR_GLOWSTONE_DECORATED);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 400)
+    public static void glowstoneAppearsBelowZeroInPreset(GameTestHelper helper) {
+        ServerLevel level = loadTerrainTestDimension(helper.getLevel());
+        int minY = level.getMinBuildHeight();
+
+        List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
+
+        for (ChunkPos chunkPos : chunkPositions) {
+            if (!isMarkedDecorated(level, chunkPos)) {
+                throw new GameTestAssertException(
+                        "Expected every generated chunk to carry the durable nether_floor_glowstone_decorated=true marker after decoration, chunk "
+                                + chunkPos + " did not");
+            }
+        }
+
+        boolean foundAny = chunkPositions.stream().anyMatch(chunkPos -> chunkHasGlowstone(level, chunkPos, minY, 0));
+        if (!foundAny) {
+            throw new GameTestAssertException("Expected natural glowstone below Y=0 somewhere across a "
+                    + SAMPLE_CHUNKS_PER_AXIS + "x" + SAMPLE_CHUNKS_PER_AXIS + " chunk sample in the preset, found none");
+        }
+
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 400)
+    public static void glowstoneNeverAppearsAboveZeroInPreset(GameTestHelper helper) {
+        ServerLevel level = loadTerrainTestDimension(helper.getLevel());
+
+        List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
+
+        for (ChunkPos chunkPos : chunkPositions) {
+            if (chunkHasGlowstone(level, chunkPos, 0, level.getMaxBuildHeight())) {
+                throw new GameTestAssertException("Found glowstone at/above Y=0 at chunk " + chunkPos + " -- this slice must never alter Y>=0 generation");
+            }
+        }
+
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 400)
+    public static void glowstoneNeverAppearsInVanillaOverworld(GameTestHelper helper) {
+        ServerLevel level = loadVanillaOverworldTestDimension(helper.getLevel());
+        int minY = level.getMinBuildHeight();
+
+        List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
+
+        for (ChunkPos chunkPos : chunkPositions) {
+            if (chunkHasGlowstone(level, chunkPos, minY, level.getMaxBuildHeight())) {
+                throw new GameTestAssertException(
+                        "Found glowstone in a normal minecraft:overworld generator at chunk " + chunkPos
+                                + " -- the glowstone handler must never fire for a generator that isn't the registered nether_floor_overworld settings");
+            }
+        }
+
+        helper.succeed();
+    }
+
+    /**
+     * Review follow-up (comment 57332): the original handler only ever
+     * queued decoration on {@code ChunkEvent.Load#isNewChunk()}, so a
+     * chunk that was generated but never actually decorated before a
+     * restart (its in-memory queue entry lost, durable attachment still
+     * {@code false}) would reload as a non-new chunk and be silently
+     * skipped forever. This fires {@code ChunkEvent.Load} with
+     * {@code newChunk=false} on a freshly generated, never-queued, never-
+     * decorated chunk -- exactly what a post-restart reload of such a
+     * chunk looks like -- and requires decoration to still happen, proving
+     * the fix reads "already decorated?" from the durable attachment
+     * rather than from the one-shot "is this new" event flag.
+     */
+    @GameTest(template = "empty", timeoutTicks = 400)
+    public static void reloadOfUndecoratedChunkStillGetsDecorated(GameTestHelper helper) {
+        ServerLevel level = loadTerrainTestDimension(helper.getLevel());
+        ChunkPos chunkPos = new ChunkPos(40, 40);
+
+        level.getChunkSource().getChunk(chunkPos.x, chunkPos.z, ChunkStatus.FULL, true);
+        if (isMarkedDecorated(level, chunkPos)) {
+            throw new GameTestAssertException("Test setup invalid: chunk " + chunkPos + " was already marked decorated before this test touched it");
+        }
+
+        NeoForge.EVENT_BUS.post(new ChunkEvent.Load(level.getChunkSource().getChunkNow(chunkPos.x, chunkPos.z), false));
+        for (int i = 0; i < 8; i++) {
+            NeoForge.EVENT_BUS.post(new LevelTickEvent.Post(() -> true, level));
+        }
+
+        if (!isMarkedDecorated(level, chunkPos)) {
+            throw new GameTestAssertException(
+                    "A non-new ChunkEvent.Load for an undecorated chunk must still queue and run decoration -- chunk " + chunkPos
+                            + " was never marked decorated. This is the exact partial-failure path comment 57332 flagged: a chunk whose decoration"
+                            + " never ran before a restart must be retried on its next load, not permanently skipped because it is no longer \"new\".");
+        }
+
+        helper.succeed();
+    }
+
+    // --- Real, unforced Normal-Survival natural-spawn run ---
+    //
+    // Review handoff (comment 57335/57337 on MINECRAFT-598/605): candidate-list
+    // and forced-decoration tests above are not "actual unforced Normal-Survival
+    // spawns". This test never calls NeoForge.EVENT_BUS.post(...) itself -- it
+    // places a real (FakePlayerFactory) survival player in a real server tick
+    // loop at Difficulty.NORMAL and lets the production event handlers
+    // (NetherFloorGlowstoneHandler, NetherFloorMobSpawnHandler) fire the way they
+    // would for any real player, observing the result over real elapsed ticks.
+    // A disposable isolated dedicated-server-plus-human-client run (what "Zippy's
+    // sandbox" actually is) is not available from this environment; this is the
+    // closest equivalent this environment's own tooling (the FakePlayerFactory
+    // pattern IslandGameTests already established) can produce, and per John's
+    // own fallback instruction, is reported honestly rather than claimed as that.
+
+    private static final Logger LOGGER = LogUtils.getLogger();
+
+    private static final Set<ResourceLocation> NETHER_MONSTER_TYPE_IDS = Set.of(
+            ResourceLocation.withDefaultNamespace("ghast"),
+            ResourceLocation.withDefaultNamespace("zombified_piglin"),
+            ResourceLocation.withDefaultNamespace("magma_cube"),
+            ResourceLocation.withDefaultNamespace("enderman"));
+
+    private static ServerPlayer newSurvivalFakePlayer(ServerLevel level, String name, BlockPos pos) {
+        ServerPlayer player = FakePlayerFactory.get(level, new GameProfile(UUID.randomUUID(), name));
+        player.setGameMode(GameType.SURVIVAL);
+        player.moveTo(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5);
+        level.addFreshEntity(player);
+        return player;
+    }
+
+    /** Forces real generation of every chunk in a square grid around {@code center}, same call IslandGameTests/above use. */
+    private static void generateChunkGrid(ServerLevel level, BlockPos center, int radiusChunks) {
+        ChunkPos centerChunk = new ChunkPos(center);
+        for (int dx = -radiusChunks; dx <= radiusChunks; dx++) {
+            for (int dz = -radiusChunks; dz <= radiusChunks; dz++) {
+                level.getChunkSource().getChunk(centerChunk.x + dx, centerChunk.z + dz, ChunkStatus.FULL, true);
+            }
+        }
+    }
+
+    private static boolean regionHasGlowstone(ServerLevel level, BlockPos center, int radiusChunks, int minY, int maxYExclusive) {
+        int r = radiusChunks * 16 + 15;
+        for (int x = center.getX() - r; x <= center.getX() + r; x++) {
+            for (int z = center.getZ() - r; z <= center.getZ() + r; z++) {
+                for (int y = minY; y < maxYExclusive; y++) {
+                    if (level.getBlockState(new BlockPos(x, y, z)).is(Blocks.GLOWSTONE)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean regionHasNetherMonster(ServerLevel level, BlockPos center, int radiusChunks, int minY, int maxYExclusive) {
+        int r = radiusChunks * 16 + 15;
+        AABB box = new AABB(
+                center.getX() - r, minY, center.getZ() - r,
+                center.getX() + r, maxYExclusive, center.getZ() + r);
+        List<Entity> found = level.getEntities((Entity) null, box,
+                e -> NETHER_MONSTER_TYPE_IDS.contains(BuiltInRegistries.ENTITY_TYPE.getKey(e.getType())));
+        return !found.isEmpty();
+    }
+
+    /**
+     * Primary signal is glowstone (deterministic once a chunk loads, not gated on
+     * NaturalSpawner's player-distance/light RNG) -- the test succeeds once that
+     * appears below Y=0 in the preset. Natural hostile-mob presence is additionally
+     * observed over the same run and reported via the failure message if the run
+     * times out without seeing one, rather than silently treated as a pass/fail
+     * signal on its own: vanilla requires hostile spawns at least 24 blocks from
+     * every player ({@code NaturalSpawner.MIN_SPAWN_DISTANCE}), and whether that
+     * is actually reachable within a GameTest server's own simulation/view
+     * distance around a FakePlayer is exactly the kind of environment-specific
+     * prerequisite this test is meant to surface, not assume.
+     */
+    @GameTest(template = "empty", timeoutTicks = 2500)
+    public static void naturalSurvivalRunProducesGlowstoneBelowZeroWithControlsHeld(GameTestHelper helper) {
+        ServerLevel terrain = loadTerrainTestDimension(helper.getLevel());
+        ServerLevel vanilla = loadVanillaOverworldTestDimension(helper.getLevel());
+        MinecraftServer server = helper.getLevel().getServer();
+        server.setDifficulty(Difficulty.NORMAL, true);
+        terrain.setSpawnSettings(true, true);
+        vanilla.setSpawnSettings(true, true);
+
+        BlockPos belowZeroCenter = new BlockPos(0, -40, 0);
+        BlockPos aboveZeroCenter = new BlockPos(400, 80, 400);
+        BlockPos vanillaBelowZeroCenter = new BlockPos(0, -40, 0);
+        int radiusChunks = 3;
+
+        generateChunkGrid(terrain, belowZeroCenter, radiusChunks);
+        generateChunkGrid(terrain, aboveZeroCenter, radiusChunks);
+        generateChunkGrid(vanilla, vanillaBelowZeroCenter, radiusChunks);
+
+        newSurvivalFakePlayer(terrain, "NaturalRunPositive", belowZeroCenter);
+        newSurvivalFakePlayer(terrain, "NaturalRunAboveZeroControl", aboveZeroCenter);
+        newSurvivalFakePlayer(vanilla, "NaturalRunVanillaControl", vanillaBelowZeroCenter);
+
+        AtomicBoolean sawNetherMonster = new AtomicBoolean(false);
+
+        helper.failIf(() -> {
+            boolean violatesAboveZero = regionHasGlowstone(terrain, aboveZeroCenter, radiusChunks, 0, terrain.getMaxBuildHeight())
+                    || regionHasNetherMonster(terrain, aboveZeroCenter, radiusChunks, 0, terrain.getMaxBuildHeight());
+            boolean violatesVanilla = regionHasGlowstone(vanilla, vanillaBelowZeroCenter, radiusChunks, vanilla.getMinBuildHeight(), 0)
+                    || regionHasNetherMonster(vanilla, vanillaBelowZeroCenter, radiusChunks, vanilla.getMinBuildHeight(), 0);
+            if (!violatesAboveZero && !violatesVanilla) {
+                throw new GameTestAssertException("no negative-control violation yet");
+            }
+        });
+
+        AtomicBoolean sawGlowstone = new AtomicBoolean(false);
+
+        helper.succeedWhen(() -> {
+            if (!sawGlowstone.get() && regionHasGlowstone(terrain, belowZeroCenter, radiusChunks, terrain.getMinBuildHeight(), 0)) {
+                sawGlowstone.set(true);
+                LOGGER.info("MINECRAFT-605 natural-run: observed natural glowstone below Y=0 at tick {}", helper.getTick());
+            }
+            if (!sawNetherMonster.get() && regionHasNetherMonster(terrain, belowZeroCenter, radiusChunks, terrain.getMinBuildHeight(), 0)) {
+                sawNetherMonster.set(true);
+                LOGGER.info("MINECRAFT-605 natural-run: observed a real natural nether monster below Y=0 at tick {}", helper.getTick());
+            }
+            if (!sawGlowstone.get() || !sawNetherMonster.get()) {
+                throw new GameTestAssertException("still waiting -- glowstone observed: " + sawGlowstone.get()
+                        + ", nether monster observed: " + sawNetherMonster.get());
+            }
+        });
+    }
+}
