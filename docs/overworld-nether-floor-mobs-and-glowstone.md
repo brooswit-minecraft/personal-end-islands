@@ -61,16 +61,37 @@ its own placement (target position empty, block above is netherrack/
 basalt/blackstone), so candidate positions below Y=0 don't need
 pre-filtering; invalid ones are simply no-ops.
 
-Decoration is deferred from `ChunkEvent.Load` (only when
-`isNewChunk()`, which also makes this naturally idempotent — a chunk is
-only ever reported new once) to the next `LevelTickEvent.Post` for that
-level, one queued chunk per tick: NeoForge's own Javadoc on
-`ChunkEvent.Load` warns the backing chunk may not yet be promoted to
-`ChunkStatus.FULL` when that event fires, and interacting with the level
-immediately risks a chunk-loading deadlock. Pending chunks are tracked
-per-`ServerLevel` (a map, not one shared queue of bare positions) since
-more than one level can plausibly run this same generator in one server
-process (this is exactly what the GameTest fixtures below do).
+Decoration is deferred from `ChunkEvent.Load` to a later
+`LevelTickEvent.Post` for that level, one queued chunk per tick:
+NeoForge's own Javadoc on `ChunkEvent.Load` warns the backing chunk may
+not yet be promoted to `ChunkStatus.FULL` when that event fires, and
+interacting with the level immediately risks a chunk-loading deadlock.
+Pending chunks are tracked per-`ServerLevel` (a map, not one shared queue
+of bare positions) since more than one level can plausibly run this same
+generator in one server process (this is exactly what the GameTest
+fixtures below do).
+
+**Review follow-up (comment 57332, showstopper):** the first head keyed
+decoration purely off `ChunkEvent.Load#isNewChunk()`, tracked only in a
+volatile in-memory queue. Since vanilla only ever reports a chunk as new
+the one time it's first generated, a chunk whose queue entry was lost —
+server stopped before its one-per-tick turn came up, a large backlog, —
+would reload later as *not* new and be silently, permanently skipped. The
+GameTest coverage at the time force-drained the queue synchronously every
+run, so it never exercised that gap.
+
+Fixed by adding `ModAttachments.NETHER_FLOOR_GLOWSTONE_DECORATED`, a
+NeoForge data attachment (serialized with the chunk itself, copied
+`ProtoChunk`→`LevelChunk` on promotion — durable across a restart, unlike
+the in-memory queue). `onChunkLoad` now re-checks this flag on *every*
+load, new or not, and queues decoration whenever it's still `false` —
+`decorate()` sets it `true` (and calls `ChunkAccess#setUnsaved(true)`,
+required for attachment writes per `AttachmentType`'s own Javadoc) only
+once placement actually runs. The in-memory queue still exists (still
+needed to defer past the chunk-load-deadlock window), but losing it now
+only delays decoration to the chunk's next load — it can never be
+permanently skipped, because the durable flag is what decides whether a
+load needs to queue, not the one-shot "is this new" event.
 
 ## Testing
 
@@ -96,11 +117,20 @@ dynamic-dimension technique as `NetherFloorOverworldGameTests`:
   chunk ahead of the sample, so each immediate tick-post was draining the
   previous chunk in the queue, not the one just scanned — fixed by
   separating "queue everything" from "drain everything" from "scan
-  everything" into three distinct passes.
+  everything" into three distinct passes. `glowstoneAppearsBelowZeroInPreset`
+  additionally asserts every sampled chunk ends up marked
+  `nether_floor_glowstone_decorated=true`, not just that *some* chunk got
+  glowstone.
+- `reloadOfUndecoratedChunkStillGetsDecorated`: the regression test for
+  comment 57332's showstopper — generates a chunk, then posts
+  `ChunkEvent.Load` with `newChunk=false` (what a post-restart reload of a
+  generated-but-never-decorated chunk looks like) and requires decoration
+  to still run. Fails against the pre-fix handler (which only queued on
+  `isNewChunk()`), passes against the durable-attachment fix.
 
 Built and run with `./gradlew runGameTestServer -Pdynamicdimensions_version=0.10.0+cb83d221-dirty`
 (DynamicDimensions already published to `mavenLocal` in this environment,
-same pinned commit `cb83d221` MINECRAFT-601 used). All 7 new tests pass;
+same pinned commit `cb83d221` MINECRAFT-601 used). All 8 new tests pass;
 the only failures are the 5 pre-existing FakePlayer null-channel failures
 this repo's own CI already documents and asserts against in
 `.github/workflows/build.yml` (unrelated to this change, present on `main`
@@ -116,3 +146,13 @@ count per chunk is a simple uniform 0-9 rather than vanilla's
 Nether mob spawns" and natural-feeling glowstone density, not a bitwise
 match of vanilla's own placement modifiers. Flagged for a follow-up ticket
 if closer parity turns out to matter visually/gameplay-wise.
+
+## Outstanding acceptance item
+
+Review comment 57332's second point: the ticket's third bullet calls for
+a manual fresh-world check in Zippy's existing sandbox at ordinary
+Normal-Survival difficulty. That has not been run from this environment
+(no access to that sandbox here) — GameTest coverage above verifies the
+real registered generator/handlers programmatically, but is not a
+substitute for that manual check. Still outstanding; needs whoever has
+access to Zippy's sandbox.

@@ -1,5 +1,6 @@
 package com.brooswit.personalendislands.gametest;
 
+import com.brooswit.personalendislands.ModAttachments;
 import com.brooswit.personalendislands.NetherFloorOverworldPreset;
 import com.brooswit.personalendislands.PersonalEndIslandsMod;
 import dev.galacticraft.dynamicdimensions.api.DynamicDimensionRegistry;
@@ -25,6 +26,7 @@ import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
@@ -224,12 +226,25 @@ public final class NetherFloorSpawnsGameTests {
         return chunkPositions;
     }
 
+    private static boolean isMarkedDecorated(ServerLevel level, ChunkPos chunkPos) {
+        LevelChunk chunk = level.getChunkSource().getChunkNow(chunkPos.x, chunkPos.z);
+        return chunk != null && chunk.getData(ModAttachments.NETHER_FLOOR_GLOWSTONE_DECORATED);
+    }
+
     @GameTest(template = "empty", timeoutTicks = 400)
     public static void glowstoneAppearsBelowZeroInPreset(GameTestHelper helper) {
         ServerLevel level = loadTerrainTestDimension(helper.getLevel());
         int minY = level.getMinBuildHeight();
 
         List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
+
+        for (ChunkPos chunkPos : chunkPositions) {
+            if (!isMarkedDecorated(level, chunkPos)) {
+                throw new GameTestAssertException(
+                        "Expected every generated chunk to carry the durable nether_floor_glowstone_decorated=true marker after decoration, chunk "
+                                + chunkPos + " did not");
+            }
+        }
 
         boolean foundAny = chunkPositions.stream().anyMatch(chunkPos -> chunkHasGlowstone(level, chunkPos, minY, 0));
         if (!foundAny) {
@@ -268,6 +283,44 @@ public final class NetherFloorSpawnsGameTests {
                         "Found glowstone in a normal minecraft:overworld generator at chunk " + chunkPos
                                 + " -- the glowstone handler must never fire for a generator that isn't the registered nether_floor_overworld settings");
             }
+        }
+
+        helper.succeed();
+    }
+
+    /**
+     * Review follow-up (comment 57332): the original handler only ever
+     * queued decoration on {@code ChunkEvent.Load#isNewChunk()}, so a
+     * chunk that was generated but never actually decorated before a
+     * restart (its in-memory queue entry lost, durable attachment still
+     * {@code false}) would reload as a non-new chunk and be silently
+     * skipped forever. This fires {@code ChunkEvent.Load} with
+     * {@code newChunk=false} on a freshly generated, never-queued, never-
+     * decorated chunk -- exactly what a post-restart reload of such a
+     * chunk looks like -- and requires decoration to still happen, proving
+     * the fix reads "already decorated?" from the durable attachment
+     * rather than from the one-shot "is this new" event flag.
+     */
+    @GameTest(template = "empty", timeoutTicks = 400)
+    public static void reloadOfUndecoratedChunkStillGetsDecorated(GameTestHelper helper) {
+        ServerLevel level = loadTerrainTestDimension(helper.getLevel());
+        ChunkPos chunkPos = new ChunkPos(40, 40);
+
+        level.getChunkSource().getChunk(chunkPos.x, chunkPos.z, ChunkStatus.FULL, true);
+        if (isMarkedDecorated(level, chunkPos)) {
+            throw new GameTestAssertException("Test setup invalid: chunk " + chunkPos + " was already marked decorated before this test touched it");
+        }
+
+        NeoForge.EVENT_BUS.post(new ChunkEvent.Load(level.getChunkSource().getChunkNow(chunkPos.x, chunkPos.z), false));
+        for (int i = 0; i < 8; i++) {
+            NeoForge.EVENT_BUS.post(new LevelTickEvent.Post(() -> true, level));
+        }
+
+        if (!isMarkedDecorated(level, chunkPos)) {
+            throw new GameTestAssertException(
+                    "A non-new ChunkEvent.Load for an undecorated chunk must still queue and run decoration -- chunk " + chunkPos
+                            + " was never marked decorated. This is the exact partial-failure path comment 57332 flagged: a chunk whose decoration"
+                            + " never ran before a restart must be retried on its next load, not permanently skipped because it is no longer \"new\".");
         }
 
         helper.succeed();
