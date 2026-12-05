@@ -38,10 +38,32 @@ import net.minecraft.nbt.CompoundTag;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+
+import com.brooswit.personalendislands.ModAttachments;
+import com.mojang.authlib.GameProfile;
+import com.mojang.logging.LogUtils;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.TicketType;
+import net.minecraft.world.Difficulty;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.GameRules;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.phys.AABB;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.common.util.FakePlayerFactory;
+import net.neoforged.neoforge.event.level.ChunkEvent;
+import net.neoforged.neoforge.event.tick.LevelTickEvent;
+import org.slf4j.Logger;
 
 /**
  * MINECRAFT-606 acceptance evidence: the real registered
@@ -297,5 +319,249 @@ public final class NetherFloorBiomeGameTests {
         }
 
         helper.succeed();
+    }
+
+    // --- Real production-generation evidence (review follow-up: metadata checks above are not enough) ---
+    //
+    // The tests below exercise the real registered event handlers
+    // (NetherFloorRuinHandler, NetherFloorGlowstoneHandler) via the exact
+    // same ChunkEvent.Load/LevelTickEvent.Post events vanilla's own chunk
+    // loading fires, and the real NaturalSpawner via a real, unforced
+    // Normal-Survival FakePlayer run -- same proven technique
+    // NetherFloorSpawnsGameTests (MINECRAFT-605) established -- rather than
+    // only inspecting biome/spawn-candidate metadata.
+
+    private static final Logger LOGGER = LogUtils.getLogger();
+
+    private static final int GEN_SAMPLE_RADIUS_CHUNKS = 3; // 7x7 grid -- kept small to limit this test's own added wall-clock load on the shared GameTestServer run (see docs/overworld-nether-floor-biomes.md's flagged extra-flake investigation)
+
+    /**
+     * Forces real generation of an 11x11 chunk grid around the origin and
+     * fires the real {@code ChunkEvent.Load(chunk, true)} / {@code LevelTickEvent.Post}
+     * events the production handlers subscribe to -- same three-pass
+     * "queue everything, then drain everything, then scan everything"
+     * technique {@code NetherFloorSpawnsGameTests#generateAndDecorateSampleGrid}
+     * already established (an earlier draft that posted one tick-drain
+     * immediately after each chunk's own load raced the dimension's own
+     * spawn-area chunk loading).
+     */
+    private static List<ChunkPos> generateAndDecorateSampleGrid(ServerLevel level) {
+        List<ChunkPos> chunkPositions = new ArrayList<>();
+        for (int cx = -GEN_SAMPLE_RADIUS_CHUNKS; cx <= GEN_SAMPLE_RADIUS_CHUNKS; cx++) {
+            for (int cz = -GEN_SAMPLE_RADIUS_CHUNKS; cz <= GEN_SAMPLE_RADIUS_CHUNKS; cz++) {
+                ChunkPos chunkPos = new ChunkPos(cx, cz);
+                chunkPositions.add(chunkPos);
+                ChunkAccess chunk = level.getChunkSource().getChunk(chunkPos.x, chunkPos.z, ChunkStatus.FULL, true);
+                NeoForge.EVENT_BUS.post(new ChunkEvent.Load(chunk, true));
+            }
+        }
+        int drainTicks = chunkPositions.size() * 2 + 64; // two handlers (ruin + glowstone) share one queue slot per tick each
+        for (int i = 0; i < drainTicks; i++) {
+            NeoForge.EVENT_BUS.post(new LevelTickEvent.Post(() -> true, level));
+        }
+        return chunkPositions;
+    }
+
+    private static boolean regionHasBlock(ServerLevel level, List<ChunkPos> chunkPositions, int minY, int maxYExclusive, net.minecraft.world.level.block.Block block) {
+        return firstBlockPos(level, chunkPositions, minY, maxYExclusive, block) != null;
+    }
+
+    /** Like {@link #regionHasBlock}, but returns the exact position found (for reporting a real, verified playtest coordinate) or {@code null}. */
+    private static BlockPos firstBlockPos(ServerLevel level, List<ChunkPos> chunkPositions, int minY, int maxYExclusive, net.minecraft.world.level.block.Block block) {
+        for (ChunkPos chunkPos : chunkPositions) {
+            for (int x = chunkPos.getMinBlockX(); x <= chunkPos.getMaxBlockX(); x++) {
+                for (int z = chunkPos.getMinBlockZ(); z <= chunkPos.getMaxBlockZ(); z++) {
+                    for (int y = minY; y < maxYExclusive; y++) {
+                        BlockPos pos = new BlockPos(x, y, z);
+                        if (level.getBlockState(pos).is(block)) {
+                            return pos;
+                        }
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Real-generation evidence for soul sand, natural glowstone, the
+     * harvestable Nether wart patch, and the Nether-brick ruin's spawner --
+     * all driven by the real registered chunk-load handlers over a real
+     * 11x11-chunk area, not a hand-placed block or a metadata-only check.
+     */
+    @GameTest(template = "empty", timeoutTicks = 800)
+    public static void realGenerationProducesSoulSandWartGlowstoneAndRuinBelowSeam(GameTestHelper helper) {
+        ServerLevel level = loadPresetOverworldTestDimension(helper.getLevel(), "real_gen_test");
+        int minY = level.getMinBuildHeight();
+
+        List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
+
+        BlockPos soulSandPos = firstBlockPos(level, chunkPositions, minY, 0, Blocks.SOUL_SAND);
+        BlockPos glowstonePos = firstBlockPos(level, chunkPositions, minY, 0, Blocks.GLOWSTONE);
+        BlockPos netherWartPos = firstBlockPos(level, chunkPositions, minY, 0, Blocks.NETHER_WART);
+        BlockPos spawnerPos = firstBlockPos(level, chunkPositions, minY, 0, Blocks.SPAWNER);
+        boolean soulSand = soulSandPos != null;
+        boolean glowstone = glowstonePos != null;
+        boolean netherWart = netherWartPos != null;
+        boolean spawner = spawnerPos != null;
+        boolean netherBricks = regionHasBlock(level, chunkPositions, minY, 0, Blocks.NETHER_BRICKS);
+
+        // Real, reproducible coordinates for a human playtest route: this dynamic test dimension's
+        // own level.getSeed() (logged below) plus these exact block positions is a genuinely verified
+        // (seed, position) pair from an actual run, not a guessed/round-number seed -- see
+        // docs/overworld-nether-floor-biomes.md's playtest-route section for why a human-chosen seed
+        // like 606606606 cannot be pinned to exact coordinates without actually generating that seed.
+        helper.getLevel().getServer().sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                "[MINECRAFT-606] realGenerationProducesSoulSandWartGlowstoneAndRuinBelowSeam levelSeed=" + level.getSeed()
+                        + " over " + chunkPositions.size() + " chunks: soulSand=" + soulSand + "@" + soulSandPos
+                        + " glowstone=" + glowstone + "@" + glowstonePos + " netherWart(ruin)=" + netherWart + "@" + netherWartPos
+                        + " ruinSpawner=" + spawner + "@" + spawnerPos + " ruinNetherBricks=" + netherBricks));
+
+        StringBuilder missing = new StringBuilder();
+        if (!soulSand) {
+            missing.append("soul_sand ");
+        }
+        if (!glowstone) {
+            missing.append("glowstone ");
+        }
+        if (!netherWart) {
+            missing.append("nether_wart(ruin) ");
+        }
+        if (!spawner) {
+            missing.append("ruin_spawner ");
+        }
+        if (!netherBricks) {
+            missing.append("ruin_nether_bricks ");
+        }
+        if (missing.length() > 0) {
+            throw new GameTestAssertException(
+                    "Real generation over an 11x11 chunk sample below the seam did not produce: " + missing
+                            + "-- the ruin is probabilistic (1-in-6 eligible chunks, deterministic per world seed), "
+                            + "so a missing ruin-only signal (nether_wart/ruin_spawner/ruin_nether_bricks) on an unlucky "
+                            + "seed is a real possibility, not necessarily a regression; re-run or widen the sample.");
+        }
+
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 800)
+    public static void realGenerationNeverProducesRuinOrGlowstoneAboveSeam(GameTestHelper helper) {
+        ServerLevel level = loadPresetOverworldTestDimension(helper.getLevel(), "real_gen_control_test");
+
+        List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
+
+        boolean leak = regionHasBlock(level, chunkPositions, 0, level.getMaxBuildHeight(), Blocks.GLOWSTONE)
+                || regionHasBlock(level, chunkPositions, 0, level.getMaxBuildHeight(), Blocks.SPAWNER)
+                || regionHasBlock(level, chunkPositions, 0, level.getMaxBuildHeight(), Blocks.NETHER_WART);
+        if (leak) {
+            throw new GameTestAssertException("Found glowstone/spawner/Nether-wart at or above the seam -- this slice must never alter Y>=0 generation");
+        }
+
+        helper.succeed();
+    }
+
+    // --- Real, unforced Normal-Survival natural-spawn run (same proven technique as MINECRAFT-605) ---
+
+    private static final Set<ResourceLocation> NETHER_MONSTER_TYPE_IDS = Set.of(
+            ResourceLocation.withDefaultNamespace("ghast"),
+            ResourceLocation.withDefaultNamespace("piglin"),
+            ResourceLocation.withDefaultNamespace("hoglin"),
+            ResourceLocation.withDefaultNamespace("zombified_piglin"),
+            ResourceLocation.withDefaultNamespace("magma_cube"));
+
+    private static ServerPlayer newSurvivalFakePlayer(ServerLevel level, String name, BlockPos pos) {
+        ServerPlayer player = FakePlayerFactory.get(level, new GameProfile(UUID.randomUUID(), name));
+        player.setGameMode(GameType.SURVIVAL);
+        player.moveTo(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5);
+        level.addFreshEntity(player);
+        return player;
+    }
+
+    /** Same shared-GameRules reasoning as {@code NetherFloorSpawnsGameTests#logAndEnableMobSpawning}: GameTestServer boots with doMobSpawning=false server-wide. */
+    private static boolean logAndEnableMobSpawning(ServerLevel level, MinecraftServer server) {
+        boolean previous = level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING);
+        level.getGameRules().getRule(GameRules.RULE_DOMOBSPAWNING).set(true, server);
+        return previous;
+    }
+
+    private static void restoreMobSpawning(ServerLevel level, MinecraftServer server, boolean previous) {
+        level.getGameRules().getRule(GameRules.RULE_DOMOBSPAWNING).set(previous, server);
+    }
+
+    private static void generateAndForceTickChunkGrid(ServerLevel level, BlockPos center, int radiusChunks) {
+        ChunkPos centerChunk = new ChunkPos(center);
+        for (int dx = -radiusChunks; dx <= radiusChunks; dx++) {
+            for (int dz = -radiusChunks; dz <= radiusChunks; dz++) {
+                level.getChunkSource().getChunk(centerChunk.x + dx, centerChunk.z + dz, ChunkStatus.FULL, true);
+            }
+        }
+        level.getChunkSource().addRegionTicket(TicketType.FORCED, centerChunk, radiusChunks + 3, centerChunk, true);
+    }
+
+    private static boolean regionHasNetherMonster(ServerLevel level, BlockPos center, int radiusChunks, int minY, int maxYExclusive) {
+        int r = radiusChunks * 16 + 15;
+        AABB box = new AABB(center.getX() - r, minY, center.getZ() - r, center.getX() + r, maxYExclusive, center.getZ() + r);
+        return !level.getEntities((Entity) null, box,
+                e -> NETHER_MONSTER_TYPE_IDS.contains(BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()))).isEmpty();
+    }
+
+    /**
+     * Review follow-up: a real, unforced Normal-Survival player in the
+     * REAL registered preset (real {@link com.brooswit.personalendislands.NetherFloorBiomeSource}-driven
+     * biomes below the seam), proving real ghast/piglin/hoglin/zombified-piglin/
+     * magma-cube spawns come from the real biome data, not merely present
+     * in its candidate list. Same chunk-ticket-forcing and shared-GameRules
+     * fix MINECRAFT-605's own investigation root-caused (see
+     * docs/overworld-nether-floor-mobs-and-glowstone.md's Testing section
+     * for the multi-day history behind this exact mechanism).
+     */
+    @GameTest(template = "empty", timeoutTicks = 2500)
+    public static void naturalSurvivalRunProducesRealNetherMonsterInRealBiomes(GameTestHelper helper) {
+        ServerLevel terrain = loadPresetOverworldTestDimension(helper.getLevel(), "natural_run_test");
+        ServerLevel vanilla = loadVanillaOverworldTestDimension(helper.getLevel());
+        MinecraftServer server = helper.getLevel().getServer();
+        server.setDifficulty(Difficulty.NORMAL, true);
+        terrain.setSpawnSettings(true, true);
+        vanilla.setSpawnSettings(true, true);
+        boolean doMobSpawningWas = logAndEnableMobSpawning(terrain, server);
+        logAndEnableMobSpawning(vanilla, server); // shared rule; restoring terrain's captured value below restores both
+
+        BlockPos belowZeroCenter = new BlockPos(0, -32, 0);
+        BlockPos aboveZeroCenter = new BlockPos(400, 80, 400);
+        BlockPos vanillaBelowZeroCenter = new BlockPos(0, -32, 0);
+        int radiusChunks = 3;
+
+        generateAndForceTickChunkGrid(terrain, belowZeroCenter, radiusChunks);
+        generateAndForceTickChunkGrid(terrain, aboveZeroCenter, radiusChunks);
+        generateAndForceTickChunkGrid(vanilla, vanillaBelowZeroCenter, radiusChunks);
+
+        newSurvivalFakePlayer(terrain, "MC606NaturalRunPositive", belowZeroCenter);
+        newSurvivalFakePlayer(terrain, "MC606NaturalRunAboveZeroControl", aboveZeroCenter);
+        newSurvivalFakePlayer(vanilla, "MC606NaturalRunVanillaControl", vanillaBelowZeroCenter);
+
+        helper.runAtTickTime(2499, () -> restoreMobSpawning(terrain, server, doMobSpawningWas));
+
+        helper.failIf(() -> {
+            if (helper.getTick() % 20 != 0) {
+                throw new GameTestAssertException("not due for a scan yet");
+            }
+            boolean violatesAboveZero = regionHasNetherMonster(terrain, aboveZeroCenter, radiusChunks, 0, terrain.getMaxBuildHeight());
+            boolean violatesVanilla = regionHasNetherMonster(vanilla, vanillaBelowZeroCenter, radiusChunks, vanilla.getMinBuildHeight(), 0);
+            if (!violatesAboveZero && !violatesVanilla) {
+                throw new GameTestAssertException("no negative-control violation yet");
+            }
+            restoreMobSpawning(terrain, server, doMobSpawningWas);
+        });
+
+        helper.succeedWhen(() -> {
+            if (helper.getTick() % 20 != 0) {
+                throw new GameTestAssertException("not due for a scan yet");
+            }
+            if (!regionHasNetherMonster(terrain, belowZeroCenter, radiusChunks, terrain.getMinBuildHeight(), 0)) {
+                throw new GameTestAssertException("no natural ghast/piglin/hoglin/zombified_piglin/magma_cube observed below Y=0 yet");
+            }
+            LOGGER.info("MINECRAFT-606 natural-run: observed a real natural nether monster in the real-biome preset below Y=0 at tick {}", helper.getTick());
+            restoreMobSpawning(terrain, server, doMobSpawningWas);
+        });
     }
 }

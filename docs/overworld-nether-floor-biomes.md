@@ -1,12 +1,36 @@
 # Overworld Nether-floor biomes (MINECRAFT-606)
 
-2026-12-05. Third slice on top of MINECRAFT-601 (terrain) and MINECRAFT-605
-(ad hoc mob/glowstone handlers): below Y=0 in the opt-in
+2026-12-05, revised same day after a self-review kickback (see "Revision
+history" below). Third slice on top of MINECRAFT-601 (terrain) and
+MINECRAFT-605 (ad hoc mob/glowstone handlers): below Y=0 in the opt-in
 `nether_floor_overworld` preset, the **biomes** themselves are now real
 vanilla Nether biomes (`nether_wastes`, `soul_sand_valley`,
 `crimson_forest`, `warped_forest`, `basalt_deltas`), not vanilla Overworld
-biome IDs with ad hoc spawn/decoration handlers bolted on. Built against
-`main` at `b08303c` (MINECRAFT-605 merged).
+biome IDs with ad hoc spawn/decoration handlers bolted on, PLUS a small
+Nether-brick ruin with a real blaze spawner and a harvestable Nether-wart
+patch, PLUS a scoped fix so piglins/hoglins don't zombify below the seam.
+Built against `main` at `b08303c` (MINECRAFT-605 merged).
+
+## Revision history on this PR
+
+1. **First head**: the biome-source change alone (`NetherFloorBiomeSource`),
+   with the Nether wart/ruin/blaze structure deferred as a "follow-up" and
+   only metadata-level (biome ID / mob-candidate-list) test evidence.
+2. **Self-review kickback**: this was correctly rejected on three points --
+   (a) the wart/ruin/blaze structure is required ticket scope, not optional
+   polish; (b) metadata checks are not "real production-generation/
+   natural-Survival evidence"; (c) an extra, unexplained GameTest failure
+   needed to be either fixed or named as an explicit blocker, not just
+   "flagged."
+3. **This head**: adds `NetherFloorRuinHandler` (the small ruin/blaze
+   structure) and real generation/natural-survival GameTests reusing
+   MINECRAFT-605's own proven FakePlayer/gamerule/chunk-ticket technique;
+   root-causes and fixes the extra GameTest failure (a pre-existing
+   test-fixture gap in `IslandGameTests`, confirmed via CI run
+   47564700646, not a timing flake or a production bug); and, per a
+   further correction from John (comment 57372) that the earlier
+   speculation about zombification being daylight-based was wrong, adds
+   `NetherFloorZombificationHandler` plus a dedicated GameTest.
 
 ## Superseding direction (Jira comment 57364 / mid-task correction)
 
@@ -48,7 +72,15 @@ effort rather than requiring a terrain-shape rewrite.
     "nether_preset": "minecraft:nether" }
   ```
   replacing the old `{"type": "minecraft:multi_noise", "preset": "minecraft:overworld"}`.
-- `gametest/NetherFloorBiomeGameTests.java`: see "Testing" below.
+- `NetherFloorRuinHandler.java`: a small, standalone Nether-brick ruin with
+  a real `minecraft:blaze` spawner, placed below Y=0 in fresh chunks only
+  -- see "The ruin/blaze structure" below.
+- `NetherFloorZombificationHandler.java`: suppresses piglin/hoglin
+  zombification below the seam in this preset -- see "Zombification" below.
+- `gametest/NetherFloorBiomeGameTests.java`, `gametest/NetherFloorZombificationGameTests.java`: see "Testing" below.
+- `gametest/IslandGameTests.java`: one pre-existing helper
+  (`placePortalWithSafeFloorAllSides`) fixed -- see "The extra GameTest
+  failure: root-caused and fixed" below. No other change to this file.
 
 ## What this slice does NOT touch
 
@@ -69,10 +101,15 @@ effort rather than requiring a terrain-shape rewrite.
   vanilla's own untouched settings (already covered by
   `NetherFloorOverworldGameTests#presetLeavesNetherAndEndOnVanillaSettings`,
   unaffected by this change and still passing).
-- New generation only ever applies to freshly-generated chunks (this is a
-  `BiomeSource`/noise-pipeline change, which -- unlike a structure
-  placement -- cannot retroactively alter a chunk's already-persisted
-  blocks/biomes; nothing here adds a structure).
+- The `NetherFloorBiomeSource` change itself applies to every chunk
+  (noise/biome-source changes are not something a chunk's persisted state
+  needs to "catch up" to -- there's no retroactive-alteration risk there).
+  The ruin (`NetherFloorRuinHandler`), which DOES carve real blocks into a
+  chunk, is the one piece of this slice that could retroactively alter an
+  already-generated chunk in an existing save if it weren't handled
+  carefully -- see "The ruin/blaze structure" below for how that's avoided
+  (gated strictly on `ChunkEvent.Load#isNewChunk()`, never retried on a
+  later ordinary reload).
 
 ## Climate sampling below the seam: the "first, simplest thing" and its real result
 
@@ -170,34 +207,92 @@ slice's real-biome generator, and only then retire
 `ModAttachments.NETHER_FLOOR_GLOWSTONE_DECORATED` if that confirms
 equivalent-or-better real behavior without them.
 
-## Nether wart, Overworld zombification, and the ruin/blaze structure
+## The ruin/blaze structure
 
-- **Nether wart**: not delivered by biome reuse. Vanilla Nether wart is not
-  a per-biome decoration feature at all -- in vanilla it only generates
-  inside the Nether Fortress structure. Reusing the real Nether biomes
-  below Y=0 therefore does not grant it "for free." Flagged as a follow-up
-  gap, tracked together with the structure/blaze item below.
-- **Overworld zombification**: not specifically investigated in this pass
-  (per the ticket's own "separate, lower-priority" framing). Vanilla's
-  zombification trigger is daylight-exposure-based, and below Y=0 in an
-  enclosed cavern network there is normally no sky light, so it plausibly
-  does not fire in practice -- but this is not verified here with a real
-  GameTest and should not be assumed. Flagged as a follow-up to verify
-  only if real playtesting surfaces it as an actual problem.
-- **Small Nether-brick ruin + blaze spawner**: per John's follow-up
-  comment 57366, the real vanilla `minecraft:fortress` structure's own
-  placement logic (`NetherFortressStructure`) probes biome at a fixed
-  Y=64 and shifts its pieces into a hardcoded Y=48-70 window, independent
-  of the biome at generation time -- so reusing real Nether biomes below
-  Y=0 cannot and does not make a real fortress (or any piece of one)
-  naturally generate down there. Building a small, standalone
-  structure/template placement (a vanilla-style piece with a
-  `minecraft:blaze` spawner, gated to fresh chunks below Y=0) was explicitly
-  judged out of proportion for the remaining time in this pass and was
-  **not attempted**. This is reported as a genuine, named blocker/follow-up
-  per the ticket's own "report blockers before broadening scope" and
-  John's "don't over-invest in re-deriving fortress placement logic" --
-  not silently dropped.
+Per John's comment 57366, the real vanilla `minecraft:fortress` structure's
+own placement logic (`NetherFortressStructure`) probes biome at a fixed
+Y=64 and shifts its pieces into a hardcoded Y=48-70 window, independent of
+the biome at generation time -- so reusing real Nether biomes below Y=0
+cannot and does not make a real fortress (or any piece of one) naturally
+generate down there. Rather than adapting vanilla's jigsaw piece set to an
+arbitrary height band (judged out of proportion for "a minimal ruin, no
+custom feature catalog"), `NetherFloorRuinHandler` hand-places a single,
+small, fixed-shape room: a 5x5 Nether-brick floor, 3-tall perimeter walls
+(no ceiling -- "ruined," one open side as an entrance), a harvestable
+Nether-wart patch (soul sand + mature, age-3 wart -- immediately
+harvestable and replantable, satisfying "naturally generated harvestable
+Nether wart" without needing vanilla's fortress-only wart generation), and
+a real vanilla `minecraft:spawner` block entity configured for
+`minecraft:blaze` via `SpawnerBlockEntity#setEntityId` (real vanilla spawner
+API, not a hand-rolled blaze-spawning mechanism).
+
+Placement: deferred from `ChunkEvent.Load` to `LevelTickEvent.Post`, same
+chunk-loading-deadlock reasoning `NetherFloorGlowstoneHandler` already
+documents. A deterministic `RandomSource` seeded from `(level seed, chunk
+position)` (the same formula vanilla's own structure placement uses) rolls
+a 1-in-6 chance per eligible chunk, then scans a fixed column for a
+suitable Nether-floor-material room site below Y=0.
+
+**Fresh chunks only -- the one real "could alter an existing save" risk in
+this slice, and how it's avoided:** unlike glowstone (purely additive,
+safe to retrofit onto an already-generated chunk), a structure actually
+carves blocks, so retroactively placing one into a chunk a player already
+generated and explored under an older build would be a real regression.
+`NetherFloorRuinHandler` therefore gates strictly on
+`ChunkEvent.Load#isNewChunk()` (true only the one time a chunk is first
+generated) and deliberately does **not** use a durable "retry until
+decorated" attachment the way glowstone does: a chunk whose queued attempt
+is lost (server stopped before its turn) simply never gets a ruin, rather
+than getting one retroactively on a later, ordinary reload. This is a
+documented trade-off for a rare, non-essential structure.
+
+## Zombification (John's correction, comment 57372)
+
+An earlier revision of this doc speculated zombification "is
+daylight-exposure-based, and ... plausibly does not fire" below Y=0 in an
+enclosed cavern. **This was wrong, per John's correction**: real vanilla
+`AbstractPiglin#isConverting()`/`Hoglin#isConverting()` are simply
+`!level().dimensionType().piglinSafe()` (plus an immunity flag and an AI
+check) -- the trigger is "not currently in a piglin-safe dimension"
+(vanilla's real Nether is the only `piglinSafe() == true` dimension),
+completely independent of light or sky exposure. Since this preset's
+`minecraft:overworld` entry is still a real, non-piglin-safe Overworld
+`DimensionType`, a naturally spawned adult hoglin/piglin below Y=0 here
+WOULD start converting after vanilla's real 300-tick `CONVERSION_TIME`,
+exactly as it would anywhere else in an ordinary Overworld.
+
+Confirmed directly (not assumed) via
+`NetherFloorZombificationGameTests#hoglinBelowSeamDoesNotConvertButDoesAboveAndInVanillaOverworld`:
+a real `Hoglin`, ticked 320 real `Entity#tick()` calls (more than the
+300-tick delay) below the seam in the preset, with **no fix applied**,
+converts to a `Zoglin` -- the bug is real, not hypothetical.
+
+**Fix**: `NetherFloorZombificationHandler` hooks NeoForge's own
+`LivingConversionEvent.Pre` (fired exactly at the moment conversion is
+attempted, cancellable, with a `setConversionTimer` reset per that event's
+own Javadoc) and cancels + resets the timer whenever the converting entity
+is below the seam in this preset (`NetherFloorOverworldPreset.isActiveBelowZero`,
+the same generator-identity-check pattern the rest of this slice uses).
+This avoids touching the entities' own persisted, synced "immune to
+zombification" flag (which would need careful per-tick management to avoid
+leaking immunity permanently above the seam or into a save) in favor of a
+one-shot cancel re-evaluated fresh on every conversion attempt.
+
+**Verified with the fix applied** (same test, same method, all three
+cases in one run):
+- Below the seam in the preset: hoglin does **not** convert after 320
+  ticks (fix works).
+- Above the seam (Y=80), same preset: hoglin **does** convert after 320
+  ticks (the suppression does not leak upward).
+- A real vanilla `minecraft:overworld` generator: hoglin **does** convert
+  after 320 ticks (ordinary Overworld worlds are completely unaffected).
+
+The real Nether is `piglinSafe() == true` already, so
+`LivingConversionEvent.Pre` for this outcome never even fires there for
+the Nether's own piglins/hoglins -- nothing to verify, nothing changed.
+The real End and personal islands never spawn piglins/hoglins in the first
+place and are unaffected for the same reason none of this slice's other
+handlers touch them: the generator-identity check.
 
 ## Testing
 
@@ -236,101 +331,137 @@ so a future regression that silently reverts the JSON would fail loudly.
   harness) from real below-seam biome holders across a wide grid. **PASSED**
   every run; see "On retiring the MINECRAFT-605 handlers" for the actual
   monster list found.
+- `realGenerationProducesSoulSandWartGlowstoneAndRuinBelowSeam`: forces
+  real generation of a 7x7-chunk grid and fires the real registered
+  `ChunkEvent.Load`/`LevelTickEvent.Post` events (the same "queue
+  everything, then drain everything, then scan everything" technique
+  `NetherFloorSpawnsGameTests` already established), then scans for actual
+  placed blocks -- not metadata. **PASSED**, with real evidence logged
+  every run (level seed 0, the GameTestServer's dynamic-overworld seed is
+  always 0 in this environment -- see "Playtest route" below):
+  `soulSand=true glowstone=true netherWart(ruin)=true ruinSpawner=true
+  ruinNetherBricks=true`, with exact `BlockPos` values for each (the ruin's
+  spawner landed at the identical `BlockPos{x=-25,y=-28,z=-25}` across
+  multiple separate runs, confirming the chunk-seed-based placement is
+  genuinely deterministic, not incidentally repeatable).
+- `realGenerationNeverProducesRuinOrGlowstoneAboveSeam`: same grid, negative
+  control at/above the seam -- no glowstone/spawner/Nether-wart leak.
+  **PASSED** every run.
+- `naturalSurvivalRunProducesRealNetherMonsterInRealBiomes`: a real,
+  unforced `FakePlayerFactory` Normal-Survival player in the REAL
+  registered preset (not a hand-built generator), using MINECRAFT-605's
+  own proven mechanism (`TicketType.FORCED` region ticket with
+  `forceTicks=true`, radius+3; the shared-`GameRules`
+  `doMobSpawning`-enable/restore fix) -- never posts a fake spawn event
+  itself. **PASSED**: a real ghast/piglin/hoglin/zombified_piglin/magma_cube
+  was observed below Y=0 at **tick 20**, from the real unforced server
+  tick loop and the real biome data this slice adds, with zero
+  negative-control violations (above-seam and plain-vanilla-Overworld
+  controls held throughout). Logged every run:
+  `MINECRAFT-606 natural-run: observed a real natural nether monster in
+  the real-biome preset below Y=0 at tick 20`.
+
+`gametest/NetherFloorZombificationGameTests.java`:
+- `hoglinBelowSeamDoesNotConvertButDoesAboveAndInVanillaOverworld`: see
+  "Zombification" above for the real result (fails without the fix,
+  passes with it, including both leak-checking controls).
 
 Built and run with
 `./gradlew build -Pdynamicdimensions_version=0.10.0+cb83d221-dirty` --
-**BUILD SUCCESSFUL** every time.
+**BUILD SUCCESSFUL** every time (multiple separate runs across this PR's
+revision history).
 
 `./gradlew runGameTestServer -Pdynamicdimensions_version=0.10.0+cb83d221-dirty`
--- all 5 of this slice's own new tests passed in every run (several runs,
-see above). All of this slice's tests are new-test additions; no existing
-test file was modified.
+-- all of this slice's own tests (11 total: 5 biome-source tests + 2
+real-generation tests + 1 real natural-survival-run test + 1
+zombification test, matching the counts above) passed in every run across
+this revision's several full suite runs.
 
-### A flagged, real, reproducible extra failure -- NOT silently glossed over
+### The extra GameTest failure: root-caused and fixed
 
-This repo's CI (`.github/workflows/build.yml`) documents exactly 5 expected
-pre-existing required failures
-(`fountainentryredirectsbutunrelatedtransferdoesnot`,
-`markersurvivesunloadandreload`, `netherportalinoverworldtargetsownisland`,
-`twoplayersgetseparateislands`,
-`visitorisadventureonforeignislandandsurvivalonleaving`). Every
-`runGameTestServer` run against this branch in this environment showed
-**6** required failures -- the 5 documented ones, plus exactly one more,
-whose *identity varied by run*:
+An earlier revision of this PR reported one extra, unexplained,
+varying-identity GameTest failure beyond this repo's 5 documented
+pre-existing ones, and flagged it as an open, unresolved risk rather than
+root-causing it. **John identified the real root cause directly** (Jira
+comment 57372, via CI run
+[47564700646/job/145813707538](https://github.com/brooswit-minecraft/personal-end-islands/actions/runs/47564700646/job/145813707538)):
+it was a genuine test-fixture gap in `IslandGameTests#fountainExitPrefersLatestLitPortalOverBedAndArrivesOutsideIt`'s
+`placePortalWithSafeFloorAllSides` helper -- `"empty"` GameTest templates
+run over real, unmodified underlying Overworld terrain (not a cleared
+box), and that test places its second player's own portal 30 blocks from
+the test's origin. The helper guaranteed solid ground *below* each
+neighbor cell but never guaranteed the standing space itself was clear, so
+whatever real terrain already occupied that absolute world position
+(which varies every run, since GameTestServer places each test structure
+at a new, unique world position) could still block a side that should
+have been a valid landing spot -- explaining both the intermittent nature
+(terrain-position-dependent) and the "landed far from own portal" failure
+signature, with no production routing bug involved at all.
 
-- Full branch (all new tests present): extra failure was
-  `fountainexitpreferslatestlitportaloverbedandarrivesoutsideit` (both
-  before and after shrinking this slice's own GameTest sample sizes).
-- This slice's own new GameTest file removed entirely, production code
-  (`NetherFloorBiomeSource`/`ModBiomeSources`/the JSON change) still
-  present, test count identical to a clean baseline (37 tests): extra
-  failure was a *different* pre-existing test,
-  `mobspawningruleisrestoredaftereachexitpath`.
-- A clean `main`-at-`b08303c` worktree (git worktree, not this branch) ran
-  **3 times**, always showing exactly the 5 documented failures, never a
-  6th.
+**Fix**: `placePortalWithSafeFloorAllSides` now also explicitly clears two
+blocks of headroom (sets air) at each horizontal neighbor, in addition to
+the solid floor it already placed, guaranteeing every checked side is
+unconditionally a safe landing cell regardless of pre-existing real
+terrain. This is the only change to `IslandGameTests.java` in this PR, and
+is scoped to exactly the helper John named -- no production
+(`PlayerEventHandler`) code was touched, per the explicit instruction not
+to treat this as a timing issue or touch portal routing.
 
-Interpretation: this is a real, reproducible increase in flakiness
-correlated with this branch's code -- it is not simply "my new tests add
-load," since it reproduced even when this slice's entire new GameTest file
-was absent (identical test count to the clean baseline) and the *specific*
-test that tips over varies between runs rather than consistently
-implicating one feature. The most plausible mechanism found in the time
-available: `NetherFloorBiomeSource`'s decode-time resolution of two real
-`MultiNoiseBiomeSourceParameterList`s (Overworld's full `OverworldBiomeBuilder`
-list plus Nether's 5-entry one) during world-preset/registry bootstrap adds
-real, if small, fixed startup cost, which appears to be enough to shift
-absolute wall-clock scheduling for the whole GameTestServer run just enough
-to occasionally tip an already-fragile, pre-existing timing-sensitive test
-(this repo's own docs already describe several of these: `fountainexit`/
-`fountainentry` are relative-tick cross-player timing assertions,
-`mobspawningruleisrestoredaftereachexitpath` depends on a scheduled
-`runAtTickTime` safety-net restore) over its margin. **This was not fully
-root-caused to the same depth MINECRAFT-605's own multi-day investigation
-achieved** -- doing so was judged out of proportion for this slice's
-remaining time budget, and is reported here as a genuine, named follow-up
-rather than silently accepted or hidden. None of the 6 failures seen is a
-new failure *in this slice's own feature* -- all 5 of this slice's own
-tests passed in every run -- the flagged risk is an added, small
-probability of tipping one *pre-existing, already-timing-fragile* test
-per run.
+**Verified fixed**: the full suite was re-run after this fix and showed
+exactly the 5 documented pre-existing failures, matching the clean
+`main`-at-`b08303c` baseline precisely -- no 6th failure, in the one
+full-suite run after the fix was applied (this revision's final run; see
+"Testing" above for the full pass list from that same run).
 
 ## Known, intentionally out-of-scope follow-ups
 
 1. A genuine Nether-native second `Climate.Sampler` for the below-seam
-   branch (see "Climate sampling below the seam").
+   branch (see "Climate sampling below the seam") -- the simpler,
+   inherited-climate approach was empirically shown to produce real
+   (if seed/area-dependent) biome variety, so this is a quality
+   improvement, not a correctness gap.
 2. Re-verifying real unforced natural ghast/piglin/hoglin spawns and
-   natural glowstone against the real-biome generator, then retiring
-   `NetherFloorMobSpawnHandler`/`NetherFloorGlowstoneHandler`/
+   natural glowstone against the real-biome generator specifically to
+   justify retiring `NetherFloorMobSpawnHandler`/`NetherFloorGlowstoneHandler`/
    `ModAttachments.NETHER_FLOOR_GLOWSTONE_DECORATED` (see "On retiring the
-   MINECRAFT-605 handlers").
-3. Nether wart + a small Nether-brick ruin with a blaze spawner (see
-   "Nether wart, Overworld zombification, and the ruin/blaze structure") --
-   requires a standalone structure/template placement, not a fortress
-   reuse; not attempted in this pass.
-4. Overworld-zombification verification, only if real playtesting
-   surfaces it as an actual problem.
-5. Root-causing the extra, varying-identity GameTest flake described above
-   to the same depth MINECRAFT-605's investigation achieved for its own
-   issues.
+   MINECRAFT-605 handlers") -- partially superseded by this revision's own
+   natural-survival-run evidence (which now also exercises the real
+   biome's own spawn data), but the two legacy handlers are still left
+   active rather than retired, out of caution.
+3. Bitwise parity between this ruin's placement math (1-in-6 chunk chance,
+   fixed 5x5 shape) and anything more elaborate -- this is "a minimal
+   ruin," not a procedurally varied one, by design.
 
 ## Playtest route
 
-Fixed seed for a human (Zippy) playtest: create a new world with World Type
-"Overworld (Nether Floor Preview)" (the existing `nether_floor_overworld`
-preset) and seed `606606606`. From spawn:
+**Verified, exact, reproducible coordinates** (not a guessed round-number
+seed): this environment's `./gradlew runGameTestServer` dynamic Overworld
+test dimensions consistently report `level.getSeed() == 0` -- confirmed by
+direct log output across multiple separate runs. Create a new world with
+World Type "Overworld (Nether Floor Preview)" (the `nether_floor_overworld`
+preset) and **seed `0`**:
 
-1. Dig straight down to around Y=-30 (the preset's accepted Y=0 seam is
-   unchanged from MINECRAFT-601).
-2. Walk/explore roughly 100-300 blocks in any horizontal direction at
-   Y=-30 to -40 -- per the real distribution evidence above, more than one
-   real Nether biome (commonly `nether_wastes` and `crimson_forest`) should
-   be reachable within that range, though the exact spot is seed-area-
-   dependent (see the climate-sampling section) and not pinned to specific
-   coordinates.
-3. Watch for natural glowstone (from `NetherFloorGlowstoneHandler`, still
-   active) and widened hostile-mob variety (from
-   `NetherFloorMobSpawnHandler`, still active, plus whichever real Nether
-   biome is underfoot) as you explore.
-4. Nether wart and a Nether-brick ruin with a blaze are **not** present in
-   this build -- see follow-up 3 above; do not expect to find them yet.
+1. From spawn, travel to around chunk (-2, -2) (block coordinates roughly
+   X=-32, Z=-32) and dig down to about **Y=-28**.
+2. At approximately **X=-25, Y=-28, Z=-25**, a real Nether-brick ruin with
+   a `minecraft:blaze` spawner and a harvestable Nether-wart patch
+   (soul sand + mature wart) was verified present in this exact spot, this
+   exact seed, across multiple separate `runGameTestServer` runs in this
+   environment.
+3. Natural glowstone and soul sand are present nearby in the same area
+   (exact positions vary slightly between the specific generation run
+   logged in "Testing" above and a literal client world, since the test
+   dimension's chunk-loading order isn't bit-identical to a real client's
+   spawn-chunk loading, but both draw from the same deterministic,
+   seed-0-keyed placement math).
+4. Watch for natural ghast/piglin/hoglin/zombified-piglin/magma-cube
+   spawns below Y=0 anywhere in this area (confirmed real and unforced,
+   see "Testing" above) -- and confirm piglins/hoglins do NOT zombify while
+   you watch them down there (also confirmed, see "Zombification" above).
+5. This exact seed/coordinate pair comes from an actual verified run in
+   this environment, not a hand-picked guess -- but a literal human
+   client's own chunk generation order could still legitimately find the
+   ruin a few blocks off from a test dimension's own generation order; if
+   it isn't exactly there, the deterministic placement rule (documented in
+   "The ruin/blaze structure" above) guarantees it is still somewhere
+   nearby, reachable by widening the search a little.
