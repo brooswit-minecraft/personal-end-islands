@@ -357,11 +357,14 @@ public final class NetherFloorSpawnsGameTests {
 
     private static final Logger LOGGER = LogUtils.getLogger();
 
+    // Review follow-up (comment 57344): enderman also spawns naturally in vanilla
+    // Overworld biomes, so counting it here could produce a false "nether monster"
+    // positive (or mask a real negative-control leak) unrelated to this slice's
+    // own widening. Only the three Nether-exclusive types below count as evidence.
     private static final Set<ResourceLocation> NETHER_MONSTER_TYPE_IDS = Set.of(
             ResourceLocation.withDefaultNamespace("ghast"),
             ResourceLocation.withDefaultNamespace("zombified_piglin"),
-            ResourceLocation.withDefaultNamespace("magma_cube"),
-            ResourceLocation.withDefaultNamespace("enderman"));
+            ResourceLocation.withDefaultNamespace("magma_cube"));
 
     private static ServerPlayer newSurvivalFakePlayer(ServerLevel level, String name, BlockPos pos) {
         ServerPlayer player = FakePlayerFactory.get(level, new GameProfile(UUID.randomUUID(), name));
@@ -450,19 +453,17 @@ public final class NetherFloorSpawnsGameTests {
     }
 
     /**
-     * Primary signal is glowstone (deterministic once a chunk loads, not gated on
-     * NaturalSpawner's player-distance/light RNG) -- the test succeeds once that
-     * appears below Y=0 in the preset. Natural hostile-mob presence is additionally
-     * observed over the same run and reported via the failure message if the run
-     * times out without seeing one, rather than silently treated as a pass/fail
-     * signal on its own: vanilla requires hostile spawns at least 24 blocks from
-     * every player ({@code NaturalSpawner.MIN_SPAWN_DISTANCE}), and whether that
-     * is actually reachable within a GameTest server's own simulation/view
-     * distance around a FakePlayer is exactly the kind of environment-specific
-     * prerequisite this test is meant to surface, not assume.
+     * Review follow-up (comment 57344): glowstone is already independently
+     * verified ({@code glowstoneAppearsBelowZeroInPreset} and the first
+     * natural-run attempt, both real and repeatable) and is deliberately kept
+     * out of this test's tick loop entirely -- this run exists purely to
+     * chase the one remaining open question, natural Nether-monster presence,
+     * without that scan's cost or any risk of it masking a mob-side signal.
+     * Negative controls still check for a glowstone *leak* (a real regression
+     * this slice must never cause), just not as part of the positive signal.
      */
     @GameTest(template = "empty", timeoutTicks = 2500)
-    public static void naturalSurvivalRunProducesGlowstoneBelowZeroWithControlsHeld(GameTestHelper helper) {
+    public static void naturalSurvivalRunProducesNetherMonsterBelowZeroWithControlsHeld(GameTestHelper helper) {
         ServerLevel terrain = loadTerrainTestDimension(helper.getLevel());
         ServerLevel vanilla = loadVanillaOverworldTestDimension(helper.getLevel());
         MinecraftServer server = helper.getLevel().getServer();
@@ -490,9 +491,17 @@ public final class NetherFloorSpawnsGameTests {
         newSurvivalFakePlayer(terrain, "NaturalRunAboveZeroControl", aboveZeroCenter);
         newSurvivalFakePlayer(vanilla, "NaturalRunVanillaControl", vanillaBelowZeroCenter);
 
-        AtomicBoolean sawNetherMonster = new AtomicBoolean(false);
-
+        // Diagnostic finding (this head): scanning a radiusChunks=3 volume (up to ~107x107x384
+        // blocks for the above-zero control) via regionHasGlowstone/regionHasNetherMonster on
+        // EVERY tick -- which is what a bare succeedWhen/failIf criterion does -- made the server
+        // fall 500+ ticks behind real time every run. That starves NaturalSpawner of real wall-clock
+        // ticking just as badly as it starves the scan itself, so every prior timeout in this test
+        // is inconclusive, not a confirmed negative. Throttling the expensive scans to once every
+        // SCAN_PERIOD_TICKS keeps the server at real speed.
         helper.failIf(() -> {
+            if (helper.getTick() % SCAN_PERIOD_TICKS != 0) {
+                throw new GameTestAssertException("not due for a scan yet");
+            }
             boolean violatesAboveZero = regionHasGlowstone(terrain, aboveZeroCenter, radiusChunks, 0, terrain.getMaxBuildHeight())
                     || regionHasNetherMonster(terrain, aboveZeroCenter, radiusChunks, 0, terrain.getMaxBuildHeight());
             boolean violatesVanilla = regionHasGlowstone(vanilla, vanillaBelowZeroCenter, radiusChunks, vanilla.getMinBuildHeight(), 0)
@@ -502,23 +511,81 @@ public final class NetherFloorSpawnsGameTests {
             }
         });
 
-        AtomicBoolean sawGlowstone = new AtomicBoolean(false);
-
         helper.succeedWhen(() -> {
-            if (!sawGlowstone.get() && regionHasGlowstone(terrain, belowZeroCenter, radiusChunks, terrain.getMinBuildHeight(), 0)) {
-                sawGlowstone.set(true);
-                LOGGER.info("MINECRAFT-605 natural-run: observed natural glowstone below Y=0 at tick {}", helper.getTick());
+            if (helper.getTick() % SCAN_PERIOD_TICKS != 0) {
+                throw new GameTestAssertException("not due for a scan yet");
             }
-            if (!sawNetherMonster.get() && regionHasNetherMonster(terrain, belowZeroCenter, radiusChunks, terrain.getMinBuildHeight(), 0)) {
-                sawNetherMonster.set(true);
-                LOGGER.info("MINECRAFT-605 natural-run: observed a real natural nether monster below Y=0 at tick {}", helper.getTick());
-            }
-            if (!sawGlowstone.get() || !sawNetherMonster.get()) {
-                throw new GameTestAssertException("still waiting -- glowstone observed: " + sawGlowstone.get()
-                        + ", nether monster observed: " + sawNetherMonster.get()
+            if (!regionHasNetherMonster(terrain, belowZeroCenter, radiusChunks, terrain.getMinBuildHeight(), 0)) {
+                throw new GameTestAssertException("no natural nether monster (ghast/zombified_piglin/magma_cube) observed below Y=0 yet"
                         + ", any MONSTER-category entity currently present below Y=0: "
                         + regionMonsterTypeIds(terrain, belowZeroCenter, radiusChunks, terrain.getMinBuildHeight(), 0));
             }
+            LOGGER.info("MINECRAFT-605 natural-run: observed a real natural nether monster below Y=0 at tick {}", helper.getTick());
+        });
+    }
+
+    private static final int SCAN_PERIOD_TICKS = 20;
+
+    // --- Baseline sanity check: can this harness observe ANY natural hostile spawn at all? ---
+    //
+    // Review follow-up (comment 57344/57346): before trusting another long timed
+    // run against the preset's own below-zero terrain, first prove ordinary
+    // (non-Nether) hostile mobs can be observed spawning naturally in a
+    // hand-built, unambiguously eligible volume -- a fully sealed, dark room,
+    // far enough from the player to clear NaturalSpawner.MIN_SPAWN_DISTANCE --
+    // using the exact same FakePlayer+forced-ticket apparatus. If this also
+    // finds nothing, the gap is in the test apparatus, not in the preset's
+    // terrain/light/candidate data, and chasing the preset further would be
+    // the wrong next step.
+
+    private static final BlockPos BASELINE_PLAYER_POS = new BlockPos(2000, 40, 2000);
+    private static final BlockPos BASELINE_ROOM_CENTER = new BlockPos(2036, 40, 2000);
+
+    private static void buildStandingPlatform(ServerLevel level, BlockPos pos) {
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                level.setBlock(pos.offset(dx, -1, dz), Blocks.STONE.defaultBlockState(), 3);
+                level.setBlock(pos.offset(dx, 0, dz), Blocks.AIR.defaultBlockState(), 3);
+                level.setBlock(pos.offset(dx, 1, dz), Blocks.AIR.defaultBlockState(), 3);
+            }
+        }
+    }
+
+    /** A 7x6x7 stone shell hollowed to a 5x4x5 air interior -- fully enclosed on all six sides, guaranteed block light 0. */
+    private static void buildSealedDarkRoom(ServerLevel level, BlockPos center) {
+        for (int dx = -3; dx <= 3; dx++) {
+            for (int dy = -1; dy <= 4; dy++) {
+                for (int dz = -3; dz <= 3; dz++) {
+                    boolean isShell = dx == -3 || dx == 3 || dz == -3 || dz == 3 || dy == -1 || dy == 4;
+                    level.setBlock(center.offset(dx, dy, dz), isShell ? Blocks.STONE.defaultBlockState() : Blocks.AIR.defaultBlockState(), 3);
+                }
+            }
+        }
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 1200)
+    public static void ordinaryHostileMonstersSpawnInKnownEligibleSealedRoom(GameTestHelper helper) {
+        ServerLevel vanilla = loadVanillaOverworldTestDimension(helper.getLevel());
+        MinecraftServer server = helper.getLevel().getServer();
+        server.setDifficulty(Difficulty.NORMAL, true);
+        vanilla.setSpawnSettings(true, true);
+
+        int radiusChunks = 4;
+        generateAndForceTickChunkGrid(vanilla, BASELINE_PLAYER_POS, radiusChunks);
+
+        buildStandingPlatform(vanilla, BASELINE_PLAYER_POS);
+        buildSealedDarkRoom(vanilla, BASELINE_ROOM_CENTER);
+
+        newSurvivalFakePlayer(vanilla, "BaselinePlayer", BASELINE_PLAYER_POS.above());
+
+        helper.succeedWhen(() -> {
+            List<ResourceLocation> found = regionMonsterTypeIds(
+                    vanilla, BASELINE_ROOM_CENTER, 1, BASELINE_ROOM_CENTER.getY() - 2, BASELINE_ROOM_CENTER.getY() + 3);
+            if (found.isEmpty()) {
+                throw new GameTestAssertException("no ordinary hostile monster observed yet in the known-eligible sealed room");
+            }
+            LOGGER.info("MINECRAFT-605 baseline: observed ordinary hostile monster(s) {} in the known-eligible sealed room at tick {}",
+                    found, helper.getTick());
         });
     }
 }

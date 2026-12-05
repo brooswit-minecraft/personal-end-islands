@@ -244,37 +244,71 @@ mob data:
    quick landing — that the connection sat idle through enough of it to
    be disconnected before a landing spot was confirmed.
 
-**Status: not resolved from this environment.** Both bot-side problems
-are solvable in principle (seed a fresh player data file instead of
-reusing one with a stale respawn point; bound/parallelize the landing
-search; or simply pick a known-solid column by reading the chunk's own
-`surface_rule` output instead of probing blindly) — but after two root
-causes already found and fixed on the FakePlayer path without closing the
-mob gap, this is the concrete, specific blocker being reported now rather
-than continuing to iterate.
+**Status: not resolved from this environment**, and a second blocker was
+found when checking whether a real NeoForge dev client (`./gradlew
+runClient`) could substitute for a human player instead: this host's only
+X server (`:0`) is owned by a different Unix user (`wroosbit`, via
+`lightdm`); its `Xauthority` is root-owned and unreadable by this
+environment's own user, `Xvfb` is not installed, and there is no `sudo`
+access to install one or otherwise create a usable display. A real
+graphical/GL client genuinely cannot be launched from this environment —
+this is a verified, specific prerequisite gap, not an assumption.
+
+### Correcting the follow-up review (comment 57344) and a self-inflicted test bug
+
+Review comment 57344 correctly flagged that the natural-run test's monster
+set included `enderman`, which also spawns naturally in vanilla Overworld
+biomes and so cannot distinguish a real Nether-specific positive from an
+ordinary one — fixed to only count `ghast`/`zombified_piglin`/`magma_cube`.
+
+Chasing that further surfaced a second, more consequential bug: the
+test's own `regionHasGlowstone`/`regionHasNetherMonster` region scans (up
+to roughly 107×107×384 blocks for the above-zero negative control) were
+running on **every single tick** inside `succeedWhen`/`failIf` — which is
+exactly what a bare criterion does. Server logs for every run in this
+investigation show `Can't keep up! ... 494-547 ticks behind` repeating
+continuously, and one spike to **4469 ticks behind** during the baseline
+sanity test. That means every prior timeout (including the two "both
+fixes applied, still no sighting" runs reported above) ran at a small
+fraction of real speed throughout — `NaturalSpawner` itself was being
+starved of real wall-clock ticking by the same cost that was starving the
+scan. **Those results must be treated as inconclusive, not as a confirmed
+negative** — fixed in this head by throttling both scans to run once
+every `SCAN_PERIOD_TICKS=20` ticks instead of every tick, but per the
+explicit instruction to stop starting another timed wait, this fix has
+been compiled but **not** re-run to completion; whoever picks this up
+next should expect a materially different (and much faster, closer-to-
+real-time) run than everything reported above.
 
 **What is retained, solid evidence from this investigation:**
 - Natural glowstone generation below Y=0, from a real unforced server
-  tick loop (no event posted by test code), confirmed repeatedly.
+  tick loop (no event posted by test code), confirmed repeatedly and
+  unaffected by the scan-throttling bug (glowstone was observed within
+  tens of ticks, long before the tick-rate degradation compounded).
 - Both negative controls (above Y=0 in the preset; below Y=0 in a normal
-  `minecraft:overworld` generator) held clean across every FakePlayer run,
-  including the two with genuinely-active chunk ticking confirmed by
-  diagnostic.
+  `minecraft:overworld` generator) held clean across every run, including
+  the ones with genuinely-active chunk ticking confirmed by diagnostic.
 - The `LevelEvent.PotentialSpawns` candidate-list tests (unaffected by any
-  of the above) confirming the mob-widening logic itself adds real
-  `nether_wastes` monster data when asked.
+  of the above, and not subject to the tick-rate bug since they inspect a
+  single posted event synchronously) confirming the mob-widening logic
+  itself adds real `nether_wastes` monster data when asked.
 
-**What is not yet established:** an actual natural Nether-monster spawn
-under real, continuous server ticking. Candidate next steps, in rough
-order of likely cost: (a) a much longer FakePlayer run (tens of minutes)
-to rule out "possible but rare" versus "structurally blocked"; (b) a
-non-headless environment with a real Minecraft client and a human (or a
-more robust bot that seeds its own player data and uses a bounded,
-pre-validated landing position) connecting to this same disposable
-server; (c) tracing `NaturalSpawner.spawnForChunk`/`SpawnPlacements`
-candidate selection versus rejection directly (per the 57343 checkpoint)
-with added server-side instrumentation, which this environment can do but
-has not yet attempted.
+**What is not yet established:** an actual natural Nether-monster (or
+even an ordinary vanilla hostile, per the still-unrun baseline sanity
+test) spawn under real, continuous, *correctly-paced* server ticking —
+every run that attempted this was confounded by the tick-rate bug above.
+Candidate next steps, in rough order of likely cost: (a) re-run the
+now-throttled `naturalSurvivalRunProducesNetherMonsterBelowZeroWithControlsHeld`
+and the new `ordinaryHostileMonstersSpawnInKnownEligibleSealedRoom`
+baseline (demonstrates the harness can observe *any* natural hostile spawn
+at all, independent of this slice's own terrain/candidate data) at the
+corrected tick rate; (b) a non-headless environment with a working X/GL
+display and either a human or a real NeoForge client, which this
+environment cannot provide; (c) tracing
+`NaturalSpawner.spawnForChunk`/`SpawnPlacements` candidate selection
+versus placement rejection directly (per the 57343/57344 checkpoints)
+with added server-side instrumentation, independent of either of the
+above.
 
 ## Outstanding acceptance item
 
