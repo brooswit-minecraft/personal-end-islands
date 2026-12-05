@@ -2,15 +2,19 @@ package com.brooswit.personalendislands;
 
 import dev.galacticraft.dynamicdimensions.api.DynamicDimensionRegistry;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.portal.DimensionTransition;
@@ -22,6 +26,7 @@ import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerRespawnPositionEvent;
 import net.neoforged.neoforge.event.tick.PlayerTickEvent;
 
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -53,6 +58,9 @@ public final class PlayerEventHandler {
     private static final String TAG_KEY = PersonalEndIslandsMod.MODID;
     private static final String TAG_INITIALIZED = "initializedIsland";
     private static final String TAG_FORCED_ADVENTURE = "forcedAdventure";
+    private static final String TAG_LAST_PORTAL_X = "lastPortalX";
+    private static final String TAG_LAST_PORTAL_Y = "lastPortalY";
+    private static final String TAG_LAST_PORTAL_Z = "lastPortalZ";
 
     private PlayerEventHandler() {
     }
@@ -221,7 +229,7 @@ public final class PlayerEventHandler {
             return;
         }
         event.setCanceled(true);
-        DimensionTransition dt = player.findRespawnPositionAndUseSpawnBlock(false, DimensionTransition.PLAY_PORTAL_SOUND);
+        DimensionTransition dt = resolveFountainExit(player);
         player.teleportTo(dt.newLevel(), dt.pos().x, dt.pos().y, dt.pos().z, Set.of(), dt.yRot(), dt.xRot());
         dt.postDimensionTransition().onTransition(player);
     }
@@ -256,6 +264,11 @@ public final class PlayerEventHandler {
      * as the source specifically -- a Nether portal already built on an
      * island, or in the real End, is untouched; this only adds a new entry
      * route from the Overworld.
+     *
+     * <p>Only applies at the player's feet Y=0 or above; below that, the
+     * portal is left on its normal vanilla Nether route entirely untouched
+     * -- not recorded as the fountain's return portal either, since that
+     * only ever happens when the island redirect itself happens.
      */
     @SubscribeEvent
     public static void onPlayerTickPre(PlayerTickEvent.Pre event) {
@@ -265,7 +278,11 @@ public final class PlayerEventHandler {
         if (player.level().dimension() != Level.OVERWORLD) {
             return;
         }
-        if (!isTouchingBlock(player, Blocks.NETHER_PORTAL)) {
+        if (player.getY() < 0) {
+            return;
+        }
+        BlockPos portalPos = findTouchingBlock(player, Blocks.NETHER_PORTAL);
+        if (portalPos == null) {
             return;
         }
         MinecraftServer server = player.getServer();
@@ -278,21 +295,182 @@ public final class PlayerEventHandler {
         }
         Vec3 pos = Vec3.atBottomCenterOf(IslandGenerator.ORIGIN.above(1));
         DimensionTransition dt = new DimensionTransition(island, pos, Vec3.ZERO, player.getYRot(), player.getXRot(), DimensionTransition.PLAY_PORTAL_SOUND);
-        player.changeDimension(dt);
+        // Remember exactly which portal got them here, but only once travel
+        // actually succeeds (changeDimension returns the entity on success,
+        // null on failure/cancellation) -- this is the fountain's return
+        // target (see resolveFountainExit), and overwriting unconditionally
+        // on every successful use is what gives "latest beats earlier".
+        if (player.changeDimension(dt) != null) {
+            rememberLastPortal(player, portalPos);
+        }
         player.setPortalCooldown();
+    }
+
+    /** Overwrites the player's remembered entry portal -- "latest beats earlier" is just this always winning. */
+    public static void rememberLastPortal(ServerPlayer player, BlockPos portalPos) {
+        CompoundTag data = modData(player);
+        data.putInt(TAG_LAST_PORTAL_X, portalPos.getX());
+        data.putInt(TAG_LAST_PORTAL_Y, portalPos.getY());
+        data.putInt(TAG_LAST_PORTAL_Z, portalPos.getZ());
+        saveModData(player, data);
+    }
+
+    /**
+     * Where the island's exit fountain should send a player: their most
+     * recently used Overworld Nether portal, if that exact portal is still
+     * lit (not extinguished/broken/missing) and has a safe spot to arrive
+     * just outside it; otherwise a bed-then-world-spawn fallback restricted
+     * to the Overworld (see {@link #resolveBedOrOverworldSpawn}).
+     */
+    public static DimensionTransition resolveFountainExit(ServerPlayer player) {
+        MinecraftServer server = player.getServer();
+        CompoundTag data = server == null ? null : modData(player);
+        if (data != null && data.contains(TAG_LAST_PORTAL_X)) {
+            ServerLevel overworld = server.getLevel(Level.OVERWORLD);
+            if (overworld != null) {
+                BlockPos portalPos = new BlockPos(
+                        data.getInt(TAG_LAST_PORTAL_X), data.getInt(TAG_LAST_PORTAL_Y), data.getInt(TAG_LAST_PORTAL_Z));
+                if (overworld.getBlockState(portalPos).is(Blocks.NETHER_PORTAL)) {
+                    Vec3 exit = findSafeGroundOutsidePortal(overworld, portalPos);
+                    if (exit != null) {
+                        return new DimensionTransition(overworld, exit, Vec3.ZERO, player.getYRot(), player.getXRot(), DimensionTransition.PLAY_PORTAL_SOUND);
+                    }
+                }
+            }
+        }
+        return resolveBedOrOverworldSpawn(player);
+    }
+
+    /**
+     * Bed-then-world-spawn fallback, restricted to the Overworld (review
+     * finding, Jira 57323/57324): vanilla's own
+     * {@code findRespawnPositionAndUseSpawnBlock} resolves generically off
+     * {@code getRespawnDimension()}/{@code getRespawnPosition()}, which can
+     * be a charged Nether respawn anchor -- using that here would route a
+     * fountain exit into the Nether, and (worse) spend the anchor's charge
+     * as a side effect of what is only an exit-point lookup, not an actual
+     * death respawn. This never touches the player's own saved death
+     * respawn point (anchor or bed, in whichever dimension) at all --
+     * only reads it, and only when it's actually an Overworld bed.
+     */
+    private static DimensionTransition resolveBedOrOverworldSpawn(ServerPlayer player) {
+        MinecraftServer server = player.getServer();
+        ServerLevel overworld = server.getLevel(Level.OVERWORLD);
+        if (player.getRespawnDimension() == Level.OVERWORLD) {
+            BlockPos bedPos = player.getRespawnPosition();
+            if (bedPos != null) {
+                BlockState bedState = overworld.getBlockState(bedPos);
+                if (bedState.getBlock() instanceof BedBlock && BedBlock.canSetSpawn(overworld)) {
+                    Optional<Vec3> standUp = BedBlock.findStandUpPosition(
+                            EntityType.PLAYER, overworld, bedPos, bedState.getValue(BedBlock.FACING), player.getRespawnAngle());
+                    if (standUp.isPresent()) {
+                        return new DimensionTransition(
+                                overworld, standUp.get(), Vec3.ZERO, player.getRespawnAngle(), 0.0F, DimensionTransition.PLAY_PORTAL_SOUND);
+                    }
+                }
+            }
+        }
+        return new DimensionTransition(overworld, player, DimensionTransition.PLAY_PORTAL_SOUND);
+    }
+
+    /**
+     * A horizontal neighbor of the portal's BASE row (review finding, Jira
+     * 57323): a prior version searched only beside the touched row, so
+     * entering a full-height lit portal with feet in its upper row could
+     * skip a safe landing at the base. Scans straight down the portal's own
+     * column first -- a vanilla Nether portal frame is always a single
+     * vertical column of NETHER_PORTAL blocks, so this always lands on the
+     * lowest one -- then searches beside that base, not the touched block,
+     * for room to stand. Arriving here instead of inside the portal block
+     * is what avoids an immediate bounce back to the island.
+     */
+    private static Vec3 findSafeGroundOutsidePortal(ServerLevel level, BlockPos portalPos) {
+        BlockPos base = portalPos;
+        while (level.getBlockState(base.below()).is(Blocks.NETHER_PORTAL)) {
+            base = base.below();
+        }
+        for (Direction direction : Direction.Plane.HORIZONTAL) {
+            BlockPos candidate = base.relative(direction);
+            if (isSafeStandingSpot(level, candidate)) {
+                return Vec3.atBottomCenterOf(candidate);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * A sturdy, non-hazardous top face directly below for actual standing
+     * support, plus a real collision check against the player's own
+     * bounding box for feet/head clearance -- two per-block
+     * {@code blocksMotion()} checks (a prior version of this check) is too
+     * coarse on both ends: it would accept an open ledge with no floor at
+     * all (a fall), a lava/fire block at any of the three positions (not
+     * itself solid, so it passes blocksMotion() too), or a block whose
+     * actual collision shape only partially fills the space (e.g. a fence,
+     * which blocksMotion() reports as fully solid despite its own hitbox
+     * not spanning the whole block -- a real {@link Level#noCollision}
+     * check against the player's own box is what actually answers "does
+     * this fit", not an approximation of one block's state). It would also
+     * accept a feet/head position that happens to BE a NETHER_PORTAL block
+     * (portals have no collision, so blocksMotion() is false there too) --
+     * explicitly excluded here since standing with your head inside the
+     * portal's own trigger volume isn't "outside" it.
+     */
+    private static boolean isSafeStandingSpot(ServerLevel level, BlockPos feet) {
+        BlockPos head = feet.above();
+        BlockPos floor = feet.below();
+        if (isHazardous(level, feet) || isHazardous(level, head) || isHazardous(level, floor)) {
+            return false;
+        }
+        if (level.getBlockState(feet).is(Blocks.NETHER_PORTAL) || level.getBlockState(head).is(Blocks.NETHER_PORTAL)) {
+            return false;
+        }
+        if (!level.getBlockState(floor).isFaceSturdy(level, floor, Direction.UP)) {
+            return false;
+        }
+        return level.noCollision(standingBoundingBox(feet));
+    }
+
+    /**
+     * The actual player standing dimensions ({@link Player#STANDING_DIMENSIONS},
+     * 0.6 wide, 1.8 tall), centered on {@code feet} -- a prior version of
+     * this box was hardcoded as +0.3/+0.7 (only 0.4 blocks wide), narrower
+     * than a real player, which could miss a side obstruction sitting in
+     * the outer 0.1 margin on either side that a real player would still
+     * collide with. Exposed (like the other test-facing methods below) so
+     * the GameTest fixture in its own subpackage can pin the
+     * exact bounds this check uses directly, since a single stock block's
+     * collision shape can't isolate that 0.1-wide margin on its own
+     * (vanilla shapes stay within their own block cell, and the ones thin
+     * enough to sit in that margin -- open trapdoors, levers -- are
+     * themselves narrower than the margin and don't reach it; nothing
+     * stock falls exactly in the gap between the old box and the real one).
+     */
+    public static AABB standingBoundingBox(BlockPos feet) {
+        return Player.STANDING_DIMENSIONS.makeBoundingBox(feet.getX() + 0.5, feet.getY(), feet.getZ() + 0.5);
+    }
+
+    private static boolean isHazardous(ServerLevel level, BlockPos pos) {
+        var state = level.getBlockState(pos);
+        return state.is(Blocks.LAVA) || state.is(Blocks.FIRE) || state.is(Blocks.SOUL_FIRE) || state.is(Blocks.MAGMA_BLOCK);
     }
 
     /** Same block scan as {@code Entity#checkInsideBlocks} (the real trigger for portal-block entry). */
     public static boolean isTouchingBlock(ServerPlayer player, Block block) {
+        return findTouchingBlock(player, block) != null;
+    }
+
+    /** Same block scan as {@link #isTouchingBlock}, returning which block position actually matched. */
+    private static BlockPos findTouchingBlock(ServerPlayer player, Block block) {
         AABB aabb = player.getBoundingBox();
         BlockPos min = BlockPos.containing(aabb.minX + 1.0E-7, aabb.minY + 1.0E-7, aabb.minZ + 1.0E-7);
         BlockPos max = BlockPos.containing(aabb.maxX - 1.0E-7, aabb.maxY - 1.0E-7, aabb.maxZ - 1.0E-7);
         for (BlockPos pos : BlockPos.betweenClosed(min, max)) {
             if (player.level().getBlockState(pos).is(block)) {
-                return true;
+                return pos.immutable();
             }
         }
-        return false;
+        return null;
     }
 
     private static boolean isOnForeignIsland(ServerPlayer player) {
