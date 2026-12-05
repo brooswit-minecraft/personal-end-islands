@@ -307,6 +307,20 @@ returns the *shared* server-wide `GameRules` instance (derived level data
 delegates to the primary level's), so leaving it flipped would have leaked
 into every other GameTest method run afterward in the same process.
 
+**Self-review correction:** the first version of this fix called
+`logAndEnableMobSpawning` once *per level* (`terrain`, then `vanilla`).
+Since the rule is one shared instance, the second call read back the
+value the first call had just mutated to `true`, captured that as its own
+"original" value, and every restore path then wrote both captured values
+in sequence — the second (wrong, already-mutated) write always won,
+leaving the shared rule `true` for every later GameTest in the process.
+Fixed to enable the rule exactly once (via `terrain`), capture that single
+original value, and restore with that same value at every exit path.
+`assertSharedMobSpawningRule` is a regression guard documenting and
+checking the sharing assumption this relies on. Re-run after this fix
+confirms the result is unchanged: the positive still passes at tick 20,
+and no new failures appear elsewhere in the suite.
+
 **Result:** `naturalSurvivalRunProducesNetherMonsterBelowZeroWithControlsHeld`
 passed — a real, natural Nether monster (ghast/zombified_piglin/magma_cube)
 was observed below Y=0 in the registered preset at **tick 20**, from the
