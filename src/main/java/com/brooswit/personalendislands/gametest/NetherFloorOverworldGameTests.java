@@ -393,12 +393,27 @@ public final class NetherFloorOverworldGameTests {
      * independent, per-chunk-approximate FEATURES pass could have
      * overwritten. This is a precise, deterministic check of "would
      * surface_rule select Nether materials here" -- needs no real chunk
-     * generation (cheap enough to scan a wide area), and still probes
-     * {@link #DISCRIMINATING_OFFSET_BLOCKS} blocks above/below flat Y=0 on
-     * a found raised/lowered column, so it fails immediately under the
-     * prior flat-Y=0 rule (which never consulted biome at all).
+     * generation (cheap enough to scan a wide area).
+     *
+     * <p>A THIRD revision still failed on hosted CI (run 47648772236) at
+     * seam=-3.085, probe y=-2: {@code isBelowSeam} doesn't compare the
+     * seam against the probed block directly, it compares against that
+     * block's own QUART CELL anchor ({@code QuartPos.toBlock(QuartPos.fromBlock(y))}
+     * -- floor-rounded to the nearest 4), and {@code -2}'s anchor is
+     * {@code -4}, not {@code -2}. {@code -4 < -3.085} is true, so the real
+     * decision is Nether even though the raw probe {@code -2} sits above
+     * -3.085 -- not a bug, just quart-cell quantization, but it means a
+     * probe offset has to be exactly quart-aligned to avoid this kind of
+     * anchor/probe mismatch. {@link #ABOVE_PROBE_Y} (0) and
+     * {@link #BELOW_PROBE_Y} (-4) are both already quart-aligned (their
+     * own anchor equals themselves exactly), so the thresholds below are
+     * exactly the values that make the real {@code isBelowSeam} formula
+     * (anchor {@code <} seam) land on the expected side with no rounding
+     * ambiguity at all -- still fails immediately under the prior
+     * flat-Y=0 rule (old: y=0 is Overworld, y=-4 is Nether, unconditionally).
      */
-    private static final int DISCRIMINATING_OFFSET_BLOCKS = 2;
+    private static final int ABOVE_PROBE_Y = 0;
+    private static final int BELOW_PROBE_Y = -4;
 
     private static boolean isNetherBiomeAt(BiomeSource biomeSource, Climate.Sampler sampler, int x, int y, int z) {
         Holder<Biome> biome = biomeSource.getNoiseBiome(QuartPos.fromBlock(x), QuartPos.fromBlock(y), QuartPos.fromBlock(z), sampler);
@@ -411,8 +426,12 @@ public final class NetherFloorOverworldGameTests {
         BiomeSource biomeSource = level.getChunkSource().getGenerator().getBiomeSource();
         Climate.Sampler sampler = level.getChunkSource().randomState().sampler();
 
-        double raisedThreshold = DISCRIMINATING_OFFSET_BLOCKS + 1;
-        double loweredThreshold = -(DISCRIMINATING_OFFSET_BLOCKS + 1);
+        // Exactly the thresholds that make the real isBelowSeam formula
+        // (quart anchor < seam) land on the expected side at the
+        // quart-aligned probes above, with no rounding ambiguity: anchor
+        // 0 < seam needs seam > 0; anchor -4 >= seam needs seam <= -4.
+        double raisedThreshold = 0.0;
+        double loweredThreshold = -4.0;
         boolean foundRaised = false;
         boolean foundLowered = false;
         int checked = 0;
@@ -421,13 +440,12 @@ public final class NetherFloorOverworldGameTests {
             for (int z = -2048; z <= 2048 && !(foundRaised && foundLowered); z += 64) {
                 double seam = NetherFloorOverworldPreset.seamHeight(level, x, z);
 
-                if (!foundRaised && seam >= raisedThreshold) {
+                if (!foundRaised && seam > raisedThreshold) {
                     foundRaised = true;
-                    int y = DISCRIMINATING_OFFSET_BLOCKS;
-                    if (!isNetherBiomeAt(biomeSource, sampler, x, y, z)) {
+                    if (!isNetherBiomeAt(biomeSource, sampler, x, ABOVE_PROBE_Y, z)) {
                         throw new GameTestAssertException(
-                                "(" + x + "," + y + "," + z + "), local seam " + seam + " (raised): " + DISCRIMINATING_OFFSET_BLOCKS
-                                        + " blocks above flat Y=0 but still below this column's raised seam, biome is NOT a vanilla Nether biome"
+                                "(" + x + "," + ABOVE_PROBE_Y + "," + z + "), local seam " + seam
+                                        + " (raised): at flat Y=0 but still below this column's raised seam, biome is NOT a vanilla Nether biome"
                                         + " -- the old flat Y=0 rule would have put Overworld biome/material here instead");
                     }
                     checked++;
@@ -435,11 +453,10 @@ public final class NetherFloorOverworldGameTests {
 
                 if (!foundLowered && seam <= loweredThreshold) {
                     foundLowered = true;
-                    int y = -DISCRIMINATING_OFFSET_BLOCKS;
-                    if (isNetherBiomeAt(biomeSource, sampler, x, y, z)) {
+                    if (isNetherBiomeAt(biomeSource, sampler, x, BELOW_PROBE_Y, z)) {
                         throw new GameTestAssertException(
-                                "(" + x + "," + y + "," + z + "), local seam " + seam + " (lowered): " + DISCRIMINATING_OFFSET_BLOCKS
-                                        + " blocks below flat Y=0 but already above this column's lowered seam, biome IS a vanilla Nether biome"
+                                "(" + x + "," + BELOW_PROBE_Y + "," + z + "), local seam " + seam
+                                        + " (lowered): 4 blocks below flat Y=0 but already above this column's lowered seam, biome IS a vanilla Nether biome"
                                         + " -- the old flat Y=0 rule would have put Nether biome/material here instead");
                     }
                     checked++;
