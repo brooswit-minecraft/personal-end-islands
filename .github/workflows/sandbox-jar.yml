@@ -1,0 +1,84 @@
+name: Sandbox jar (compile + package only)
+
+# MINECRAFT-608, John's comment 57450: a checksummed exact-commit jar
+# produced WITHOUT booting Minecraft/GameTest at all -- runs only
+# `./gradlew jar` (compile + package) and uploads a real downloadable
+# artifact, so a preview build is never blocked on (or confused with) the
+# full-game GameTest run build.yml gates releases on. Manually triggered
+# only; does not run on every push and does not replace or touch
+# build.yml's existing gate.
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  sandbox-jar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout personalendislands
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Checkout mojarn (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: TeamGalacticraft/mojarn
+          ref: beb2addf7ec99a398b6a243cdcec73f4f33f6b01
+          path: deps/mojarn
+          persist-credentials: false
+
+      - name: Checkout DynamicDimensions (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: TeamGalacticraft/DynamicDimensions
+          ref: cb83d221d3b6688dab267bafe496cf34f349846a
+          path: deps/dynamicdimensions
+          persist-credentials: false
+
+      - name: Substitute local mojarn build in DynamicDimensions
+        run: |
+          sed -i "1a\\    includeBuild(\"${{ github.workspace }}/deps/mojarn\")" deps/dynamicdimensions/settings.gradle.kts
+          head -n 5 deps/dynamicdimensions/settings.gradle.kts
+
+      - name: Publish DynamicDimensions to mavenLocal
+        working-directory: deps/dynamicdimensions
+        run: ./gradlew :neoforge:publishToMavenLocal --no-daemon
+
+      - name: Capture published DynamicDimensions version
+        id: dd_version
+        working-directory: deps/dynamicdimensions
+        run: |
+          VERSION=$(./gradlew :neoforge:properties -q --no-daemon | sed -n 's/^version: //p')
+          if [ -z "$VERSION" ]; then
+            echo "Could not determine the published DynamicDimensions version from :neoforge:properties"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      # Compile + package ONLY -- never boots Minecraft, never touches
+      # GameTest. This is the exact split John asked to be proposed: fast
+      # checks + artifact upload, independent of the full-game run.
+      - name: Build sandbox jar
+        run: ./gradlew jar --no-daemon -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
+
+      - name: Compute jar checksum
+        run: |
+          cd build/libs
+          sha256sum *.jar | tee personalendislands.jar.sha256
+
+      - name: Upload jar artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: personalendislands-sandbox-jar
+          path: |
+            build/libs/*.jar
+            build/libs/*.sha256
