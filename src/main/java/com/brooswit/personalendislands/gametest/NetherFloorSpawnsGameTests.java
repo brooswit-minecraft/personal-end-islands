@@ -87,17 +87,13 @@ public final class NetherFloorSpawnsGameTests {
         );
     }
 
-    private static ServerLevel loadDynamicTestDimension(ServerLevel overworld, ResourceKey<NoiseGeneratorSettings> settingsKey, String idSuffix) {
+    private static ServerLevel loadDynamicTestDimension(
+            ServerLevel overworld, ResourceKey<NoiseGeneratorSettings> settingsKey, BiomeSource biomeSource, String idSuffix) {
         MinecraftServer server = overworld.getServer();
         RegistryAccess registryAccess = server.registryAccess();
 
         Holder<NoiseGeneratorSettings> settingsHolder =
                 registryAccess.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(settingsKey);
-
-        Holder<MultiNoiseBiomeSourceParameterList> overworldParams = registryAccess
-                .lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
-                .getOrThrow(MultiNoiseBiomeSourceParameterLists.OVERWORLD);
-        BiomeSource biomeSource = MultiNoiseBiomeSource.createFromList(overworldParams.value().parameters());
 
         NoiseBasedChunkGenerator generator = new NoiseBasedChunkGenerator(biomeSource, settingsHolder);
         DimensionType clonedType = cloneDimensionType(overworld.dimensionType());
@@ -111,12 +107,42 @@ public final class NetherFloorSpawnsGameTests {
         return level;
     }
 
+    private static BiomeSource vanillaOverworldBiomeSource(ServerLevel overworld) {
+        RegistryAccess registryAccess = overworld.getServer().registryAccess();
+        Holder<MultiNoiseBiomeSourceParameterList> overworldParams = registryAccess
+                .lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
+                .getOrThrow(MultiNoiseBiomeSourceParameterLists.OVERWORLD);
+        return MultiNoiseBiomeSource.createFromList(overworldParams.value().parameters());
+    }
+
+    /**
+     * MINECRAFT-608: {@code surface_rule}'s Nether-vs-Overworld material
+     * split now keys off {@code minecraft:biome}, so this test dimension
+     * must use the REAL registered {@code nether_floor_overworld} preset's
+     * own {@code minecraft:overworld} biome_source
+     * ({@code NetherFloorBiomeSource}) rather than a hand-built
+     * plain-vanilla-Overworld {@link BiomeSource} -- see
+     * {@code NetherFloorOverworldGameTests#loadTerrainTestDimension}'s
+     * Javadoc for why a vanilla-only biome source silently breaks that
+     * split regardless of Y.
+     */
     private static ServerLevel loadTerrainTestDimension(ServerLevel overworld) {
-        return loadDynamicTestDimension(overworld, NetherFloorOverworldPreset.SETTINGS_KEY, "spawn_test");
+        RegistryAccess registryAccess = overworld.getServer().registryAccess();
+        ResourceKey<net.minecraft.world.level.levelgen.presets.WorldPreset> presetKey = ResourceKey.create(
+                Registries.WORLD_PRESET, ResourceLocation.fromNamespaceAndPath(PersonalEndIslandsMod.MODID, "nether_floor_overworld"));
+        net.minecraft.world.level.levelgen.presets.WorldPreset preset =
+                registryAccess.lookupOrThrow(Registries.WORLD_PRESET).getOrThrow(presetKey).value();
+        net.minecraft.world.level.levelgen.WorldDimensions dims = preset.createWorldDimensions();
+        net.minecraft.world.level.dimension.LevelStem overworldStem = dims.get(net.minecraft.world.level.dimension.LevelStem.OVERWORLD)
+                .orElseThrow(() -> new GameTestAssertException("nether_floor_overworld preset has no minecraft:overworld dimension entry"));
+        if (!(overworldStem.generator() instanceof NoiseBasedChunkGenerator generator)) {
+            throw new GameTestAssertException("nether_floor_overworld's minecraft:overworld entry is not a NoiseBasedChunkGenerator");
+        }
+        return loadDynamicTestDimension(overworld, NetherFloorOverworldPreset.SETTINGS_KEY, generator.getBiomeSource(), "spawn_test");
     }
 
     private static ServerLevel loadVanillaOverworldTestDimension(ServerLevel overworld) {
-        return loadDynamicTestDimension(overworld, NoiseGeneratorSettings.OVERWORLD, "spawn_vanilla_test");
+        return loadDynamicTestDimension(overworld, NoiseGeneratorSettings.OVERWORLD, vanillaOverworldBiomeSource(overworld), "spawn_vanilla_test");
     }
 
     private static List<ResourceLocation> entityTypeIds(List<MobSpawnSettings.SpawnerData> entries) {
