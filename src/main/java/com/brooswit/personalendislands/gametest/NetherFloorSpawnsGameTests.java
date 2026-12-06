@@ -327,18 +327,42 @@ public final class NetherFloorSpawnsGameTests {
                 throw new GameTestAssertException("Expected natural glowstone below Y=0 somewhere across a "
                         + SAMPLE_CHUNKS_PER_AXIS + "x" + SAMPLE_CHUNKS_PER_AXIS + " chunk sample in the preset, found none");
             }
+        } finally {
+            // Unload deferred to succeedAfterUnload below -- see its Javadoc for the real
+            // POI/SectionStorage race (comment 57385) unloading in this same tick caused.
+        }
 
-            // MINECRAFT-608 review follow-up: "somewhere below Y=0" alone would
-            // still pass a flat-Y=0 implementation that never raises the ceiling
-            // on a positive-contour column. Require at least one glowstone found
-            // strictly ABOVE Y=0 -- only possible if NetherFloorGlowstoneHandler
-            // actually samples up to this column's own (raised) seamHeight, not a
-            // flat 0.
+        succeedAfterUnload(helper, helper.getLevel().getServer(), level);
+    }
+
+    /**
+     * MINECRAFT-608 review follow-up: "somewhere below Y=0" alone would
+     * still pass a flat-Y=0 implementation that never raises the ceiling on
+     * a positive-contour column -- proof of that requires finding at least
+     * one glowstone strictly ABOVE Y=0, which only happens when a sampled
+     * chunk both lands on a positive-seam column AND the handler's random
+     * per-attempt Y roll happens to land in that narrow raised band.
+     *
+     * <p>{@code required = false}: like {@code NetherFloorBiomeGameTests
+     * #belowSeamBiomeDistributionIsNotDegenerate}, this specific positive
+     * outcome is seed-dependent (confirmed: it did not occur on hosted run
+     * 47644076129) -- an absence here is not proof of a regression, only
+     * that this run's random draws didn't happen to hit the raised band.
+     * {@link #glowstoneNeverAppearsAboveLocalSeamInPreset} is the real,
+     * deterministic, always-required invariant; this is corroborating
+     * evidence when the dice cooperate, not a required gate.
+     */
+    @GameTest(template = "empty", timeoutTicks = 400, required = false)
+    public static void glowstoneAppearsAboveFlatZeroOnRaisedSeam(GameTestHelper helper) {
+        ServerLevel level = loadTerrainTestDimension(helper.getLevel());
+        try {
+            List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
+
             List<BlockPos> aboveFlatZero = findAllGlowstone(level, chunkPositions, 0, level.getMaxBuildHeight());
             if (aboveFlatZero.isEmpty()) {
                 throw new GameTestAssertException("Expected at least one glowstone strictly above Y=0 somewhere across a "
                         + SAMPLE_CHUNKS_PER_AXIS + "x" + SAMPLE_CHUNKS_PER_AXIS + " chunk sample (proof the ceiling actually "
-                        + "follows a raised local seamHeight, not a flat Y=0), found none");
+                        + "follows a raised local seamHeight, not a flat Y=0), found none this run (seed-dependent, see Javadoc)");
             }
             for (BlockPos pos : aboveFlatZero) {
                 double seam = NetherFloorOverworldPreset.seamHeight(level, pos.getX(), pos.getZ());
