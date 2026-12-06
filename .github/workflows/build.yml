@@ -92,14 +92,65 @@ jobs:
       # checks that *exactly* the known failure set occurred, nothing more,
       # so a genuinely new failure still fails the job instead of hiding
       # behind this continue-on-error.
+      # Jira MINECRAFT-606 comment 57382/57385: a real shutdown-time deadlock
+      # (confirmed via two spaced local jstack/jcmd thread dumps, both stuck
+      # in SectionStorage.readColumn against already-closed storage) was
+      # root-caused to unloadDynamicDimension running in the same tick as a
+      # block-state change that was still asynchronously queuing a
+      # PoiManager.add -- closing that storage while the queued write was
+      # still in flight made it block forever. Fixed by deferring every
+      # test's own unload (and its succeed()/fail()) by a few real ticks
+      # (see NetherFloorSpawnsGameTests#succeedAfterUnload's Javadoc) so
+      # queued POI/chunk I/O has a real chance to drain first.
+      #
+      # That fix resolved the deadlock (a full local run now reaches a real,
+      # clean "All dimensions are saved" and genuinely exits, never hangs),
+      # but total local wall time is now ~31 minutes (16 min of test
+      # execution + ~14 min of shutdown/save), well above this repo's
+      # pre-MINECRAFT-606 baseline of a few minutes -- a real, flagged
+      # performance regression from this slice's own added test volume,
+      # not from this specific deadlock fix. timeout-minutes below is sized
+      # with real margin over that observed total, per John's explicit
+      # instruction not to cut it close to the observed number.
+      #
+      # Packaging guard (comment 57387): piping through `tee` and gating
+      # only on "GAME TESTS COMPLETE" being present in the log is NOT
+      # sufficient on its own -- a timeout/kill landing after that line is
+      # logged but before shutdown actually finishes could leave a log that
+      # still looks complete. `PIPESTATUS[0]` captures the real exit code of
+      # the inner `timeout`-wrapped gradle invocation (124 means GNU
+      # `timeout` itself killed it) so the next step can tell a genuine
+      # completion apart from a kill, and the next step additionally
+      # requires the real "All dimensions are saved" shutdown-completion
+      # line, not just "GAME TESTS COMPLETE".
       - name: Run GameTest fixture
         continue-on-error: true
-        run: ./gradlew runGameTestServer --no-daemon -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }} 2>&1 | tee gametest-output.log
+        timeout-minutes: 50
+        shell: bash
+        run: |
+          set +e
+          timeout 2700 ./gradlew runGameTestServer --no-daemon -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }} 2>&1 | tee gametest-output.log
+          echo "gradle_exit=${PIPESTATUS[0]}" > gametest-exit.env
+          cat gametest-exit.env
 
       - name: Verify GameTest failures match the known FakePlayer limitation exactly
         run: |
+          GRADLE_EXIT=$(cut -d= -f2 gametest-exit.env 2>/dev/null)
+
+          if [ "$GRADLE_EXIT" = "124" ]; then
+            echo "The GameTest fixture was killed by the 2700s inner timeout -- a timeout/kill is always a hard failure, never treated as a pass, regardless of what the log up to that point looks like."
+            exit 1
+          fi
+
           if ! grep -q "GAME TESTS COMPLETE" gametest-output.log; then
             echo "GameTest run did not complete at all -- see gametest-output artifact."
+            exit 1
+          fi
+
+          if ! grep -q "All dimensions are saved" gametest-output.log; then
+            echo "GameTest fixture reported GAME TESTS COMPLETE but never reached a real, clean shutdown"
+            echo "(no 'ThreadedAnvilChunkStorage: All dimensions are saved' line) -- a partial or killed run"
+            echo "must never be treated as a pass just because test results were already logged."
             exit 1
           fi
 
@@ -145,6 +196,7 @@ jobs:
 
           echo "Failed-test set matches the known FakePlayer limitation exactly, each with the exact known null-channel signature -- no new or unexpected failures:"
           echo "$ACTUAL"
+          echo "Shutdown completed cleanly (All dimensions are saved) and the fixture was not killed by timeout (gradle_exit=$GRADLE_EXIT)."
 
       - name: Compute jar checksum
         run: |
@@ -164,4 +216,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: gametest-output
-          path: gametest-output.log
+          path: |
+            gametest-output.log
+            gametest-exit.env

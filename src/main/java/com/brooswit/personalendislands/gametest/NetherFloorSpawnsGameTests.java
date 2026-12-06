@@ -5,6 +5,7 @@ import com.brooswit.personalendislands.NetherFloorOverworldPreset;
 import com.brooswit.personalendislands.PersonalEndIslandsMod;
 import com.mojang.authlib.GameProfile;
 import dev.galacticraft.dynamicdimensions.api.DynamicDimensionRegistry;
+import dev.galacticraft.dynamicdimensions.api.PlayerRemover;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.RegistryAccess;
@@ -127,71 +128,87 @@ public final class NetherFloorSpawnsGameTests {
     @GameTest(template = "empty", timeoutTicks = 200)
     public static void belowZeroInPresetAddsNetherWastesMonsters(GameTestHelper helper) {
         ServerLevel level = loadTerrainTestDimension(helper.getLevel());
+        try {
+            LevelEvent.PotentialSpawns event = new LevelEvent.PotentialSpawns(
+                    level, MobCategory.MONSTER, new BlockPos(0, -10, 0), WeightedRandomList.create());
+            NeoForge.EVENT_BUS.post(event);
 
-        LevelEvent.PotentialSpawns event = new LevelEvent.PotentialSpawns(
-                level, MobCategory.MONSTER, new BlockPos(0, -10, 0), WeightedRandomList.create());
-        NeoForge.EVENT_BUS.post(event);
-
-        List<ResourceLocation> added = entityTypeIds(event.getSpawnerDataList());
-        boolean hasNetherMob = added.contains(ResourceLocation.withDefaultNamespace("ghast"))
-                || added.contains(ResourceLocation.withDefaultNamespace("zombified_piglin"))
-                || added.contains(ResourceLocation.withDefaultNamespace("magma_cube"));
-        if (!hasNetherMob) {
-            throw new GameTestAssertException(
-                    "Expected a real nether_wastes monster (ghast/zombified_piglin/magma_cube) below Y=0 in the preset, got " + added);
+            List<ResourceLocation> added = entityTypeIds(event.getSpawnerDataList());
+            boolean hasNetherMob = added.contains(ResourceLocation.withDefaultNamespace("ghast"))
+                    || added.contains(ResourceLocation.withDefaultNamespace("zombified_piglin"))
+                    || added.contains(ResourceLocation.withDefaultNamespace("magma_cube"));
+            if (!hasNetherMob) {
+                throw new GameTestAssertException(
+                        "Expected a real nether_wastes monster (ghast/zombified_piglin/magma_cube) below Y=0 in the preset, got " + added);
+            }
+        } finally {
+            // Unload deferred to succeedAfterUnload below -- see its Javadoc for the real
+            // POI/SectionStorage race (comment 57385) unloading in this same tick caused.
         }
 
-        helper.succeed();
+        succeedAfterUnload(helper, helper.getLevel().getServer(), level);
     }
 
     @GameTest(template = "empty", timeoutTicks = 200)
     public static void aboveZeroInPresetAddsNoNetherMonsters(GameTestHelper helper) {
         ServerLevel level = loadTerrainTestDimension(helper.getLevel());
+        try {
+            LevelEvent.PotentialSpawns event = new LevelEvent.PotentialSpawns(
+                    level, MobCategory.MONSTER, new BlockPos(0, 80, 0), WeightedRandomList.create());
+            NeoForge.EVENT_BUS.post(event);
 
-        LevelEvent.PotentialSpawns event = new LevelEvent.PotentialSpawns(
-                level, MobCategory.MONSTER, new BlockPos(0, 80, 0), WeightedRandomList.create());
-        NeoForge.EVENT_BUS.post(event);
-
-        if (!event.getSpawnerDataList().isEmpty()) {
-            throw new GameTestAssertException(
-                    "Expected no mob candidates added above Y=0 in the preset (vanilla Overworld spawn rules untouched), got "
-                            + entityTypeIds(event.getSpawnerDataList()));
+            if (!event.getSpawnerDataList().isEmpty()) {
+                throw new GameTestAssertException(
+                        "Expected no mob candidates added above Y=0 in the preset (vanilla Overworld spawn rules untouched), got "
+                                + entityTypeIds(event.getSpawnerDataList()));
+            }
+        } finally {
+            // Unload deferred to succeedAfterUnload below -- see its Javadoc for the real
+            // POI/SectionStorage race (comment 57385) unloading in this same tick caused.
         }
 
-        helper.succeed();
+        succeedAfterUnload(helper, helper.getLevel().getServer(), level);
     }
 
     @GameTest(template = "empty", timeoutTicks = 200)
     public static void belowZeroInVanillaOverworldAddsNoNetherMonsters(GameTestHelper helper) {
         ServerLevel level = loadVanillaOverworldTestDimension(helper.getLevel());
+        try {
+            LevelEvent.PotentialSpawns event = new LevelEvent.PotentialSpawns(
+                    level, MobCategory.MONSTER, new BlockPos(0, -10, 0), WeightedRandomList.create());
+            NeoForge.EVENT_BUS.post(event);
 
-        LevelEvent.PotentialSpawns event = new LevelEvent.PotentialSpawns(
-                level, MobCategory.MONSTER, new BlockPos(0, -10, 0), WeightedRandomList.create());
-        NeoForge.EVENT_BUS.post(event);
-
-        if (!event.getSpawnerDataList().isEmpty()) {
-            throw new GameTestAssertException(
-                    "Expected a normal minecraft:overworld generator (same Y<0, different generator settings) to be left untouched, got "
-                            + entityTypeIds(event.getSpawnerDataList()));
+            if (!event.getSpawnerDataList().isEmpty()) {
+                throw new GameTestAssertException(
+                        "Expected a normal minecraft:overworld generator (same Y<0, different generator settings) to be left untouched, got "
+                                + entityTypeIds(event.getSpawnerDataList()));
+            }
+        } finally {
+            // Unload deferred to succeedAfterUnload below -- see its Javadoc for the real
+            // POI/SectionStorage race (comment 57385) unloading in this same tick caused.
         }
 
-        helper.succeed();
+        succeedAfterUnload(helper, helper.getLevel().getServer(), level);
     }
 
     @GameTest(template = "empty", timeoutTicks = 200)
     public static void nonMonsterCategoryIsNeverWidened(GameTestHelper helper) {
         ServerLevel level = loadTerrainTestDimension(helper.getLevel());
+        try {
+            LevelEvent.PotentialSpawns event = new LevelEvent.PotentialSpawns(
+                    level, MobCategory.CREATURE, new BlockPos(0, -10, 0), WeightedRandomList.create());
+            NeoForge.EVENT_BUS.post(event);
 
-        LevelEvent.PotentialSpawns event = new LevelEvent.PotentialSpawns(
-                level, MobCategory.CREATURE, new BlockPos(0, -10, 0), WeightedRandomList.create());
-        NeoForge.EVENT_BUS.post(event);
-
-        if (!event.getSpawnerDataList().isEmpty()) {
-            throw new GameTestAssertException("Expected non-MONSTER categories to be left untouched below Y=0, got "
-                    + entityTypeIds(event.getSpawnerDataList()));
+            if (!event.getSpawnerDataList().isEmpty()) {
+                throw new GameTestAssertException("Expected non-MONSTER categories to be left untouched below Y=0, got "
+                        + entityTypeIds(event.getSpawnerDataList()));
+            }
+        } finally {
+            // Unload deferred to succeedAfterUnload below -- see its Javadoc for the real
+            // POI/SectionStorage race (comment 57385) unloading in this same tick caused.
         }
 
-        helper.succeed();
+        succeedAfterUnload(helper, helper.getLevel().getServer(), level);
     }
 
     // --- Glowstone decoration (ChunkEvent.Load -> LevelTickEvent.Post) ---
@@ -249,58 +266,72 @@ public final class NetherFloorSpawnsGameTests {
     @GameTest(template = "empty", timeoutTicks = 400)
     public static void glowstoneAppearsBelowZeroInPreset(GameTestHelper helper) {
         ServerLevel level = loadTerrainTestDimension(helper.getLevel());
-        int minY = level.getMinBuildHeight();
+        try {
+            int minY = level.getMinBuildHeight();
 
-        List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
+            List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
 
-        for (ChunkPos chunkPos : chunkPositions) {
-            if (!isMarkedDecorated(level, chunkPos)) {
-                throw new GameTestAssertException(
-                        "Expected every generated chunk to carry the durable nether_floor_glowstone_decorated=true marker after decoration, chunk "
-                                + chunkPos + " did not");
+            for (ChunkPos chunkPos : chunkPositions) {
+                if (!isMarkedDecorated(level, chunkPos)) {
+                    throw new GameTestAssertException(
+                            "Expected every generated chunk to carry the durable nether_floor_glowstone_decorated=true marker after decoration, chunk "
+                                    + chunkPos + " did not");
+                }
             }
+
+            boolean foundAny = chunkPositions.stream().anyMatch(chunkPos -> chunkHasGlowstone(level, chunkPos, minY, 0));
+            if (!foundAny) {
+                throw new GameTestAssertException("Expected natural glowstone below Y=0 somewhere across a "
+                        + SAMPLE_CHUNKS_PER_AXIS + "x" + SAMPLE_CHUNKS_PER_AXIS + " chunk sample in the preset, found none");
+            }
+        } finally {
+            // Unload deferred to succeedAfterUnload below -- see its Javadoc for the real
+            // POI/SectionStorage race (comment 57385) unloading in this same tick caused.
         }
 
-        boolean foundAny = chunkPositions.stream().anyMatch(chunkPos -> chunkHasGlowstone(level, chunkPos, minY, 0));
-        if (!foundAny) {
-            throw new GameTestAssertException("Expected natural glowstone below Y=0 somewhere across a "
-                    + SAMPLE_CHUNKS_PER_AXIS + "x" + SAMPLE_CHUNKS_PER_AXIS + " chunk sample in the preset, found none");
-        }
-
-        helper.succeed();
+        succeedAfterUnload(helper, helper.getLevel().getServer(), level);
     }
 
     @GameTest(template = "empty", timeoutTicks = 400)
     public static void glowstoneNeverAppearsAboveZeroInPreset(GameTestHelper helper) {
         ServerLevel level = loadTerrainTestDimension(helper.getLevel());
+        try {
+            List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
 
-        List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
-
-        for (ChunkPos chunkPos : chunkPositions) {
-            if (chunkHasGlowstone(level, chunkPos, 0, level.getMaxBuildHeight())) {
-                throw new GameTestAssertException("Found glowstone at/above Y=0 at chunk " + chunkPos + " -- this slice must never alter Y>=0 generation");
+            for (ChunkPos chunkPos : chunkPositions) {
+                if (chunkHasGlowstone(level, chunkPos, 0, level.getMaxBuildHeight())) {
+                    throw new GameTestAssertException("Found glowstone at/above Y=0 at chunk " + chunkPos + " -- this slice must never alter Y>=0 generation");
+                }
             }
+        } finally {
+            // Unload deferred to succeedAfterUnload below -- see its Javadoc for the real
+            // POI/SectionStorage race (comment 57385) unloading in this same tick caused.
         }
 
-        helper.succeed();
+        succeedAfterUnload(helper, helper.getLevel().getServer(), level);
     }
 
     @GameTest(template = "empty", timeoutTicks = 400)
     public static void glowstoneNeverAppearsInVanillaOverworld(GameTestHelper helper) {
         ServerLevel level = loadVanillaOverworldTestDimension(helper.getLevel());
-        int minY = level.getMinBuildHeight();
+        try {
+            int minY = level.getMinBuildHeight();
 
-        List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
+            List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
 
-        for (ChunkPos chunkPos : chunkPositions) {
-            if (chunkHasGlowstone(level, chunkPos, minY, level.getMaxBuildHeight())) {
-                throw new GameTestAssertException(
-                        "Found glowstone in a normal minecraft:overworld generator at chunk " + chunkPos
-                                + " -- the glowstone handler must never fire for a generator that isn't the registered nether_floor_overworld settings");
+            for (ChunkPos chunkPos : chunkPositions) {
+                if (chunkHasGlowstone(level, chunkPos, minY, level.getMaxBuildHeight())) {
+                    throw new GameTestAssertException(
+                            "Found glowstone in a normal minecraft:overworld generator at chunk " + chunkPos
+                                    + " -- the glowstone handler must never fire for a generator that isn't the registered nether_floor_overworld settings");
+                }
             }
+        } finally {
+            // Unload deferred to succeedAfterUnload below -- see its Javadoc for the real
+            // POI/SectionStorage race (comment 57385) unloading in this same tick caused.
         }
 
-        helper.succeed();
+        succeedAfterUnload(helper, helper.getLevel().getServer(), level);
     }
 
     /**
@@ -319,26 +350,31 @@ public final class NetherFloorSpawnsGameTests {
     @GameTest(template = "empty", timeoutTicks = 400)
     public static void reloadOfUndecoratedChunkStillGetsDecorated(GameTestHelper helper) {
         ServerLevel level = loadTerrainTestDimension(helper.getLevel());
-        ChunkPos chunkPos = new ChunkPos(40, 40);
+        try {
+            ChunkPos chunkPos = new ChunkPos(40, 40);
 
-        level.getChunkSource().getChunk(chunkPos.x, chunkPos.z, ChunkStatus.FULL, true);
-        if (isMarkedDecorated(level, chunkPos)) {
-            throw new GameTestAssertException("Test setup invalid: chunk " + chunkPos + " was already marked decorated before this test touched it");
+            level.getChunkSource().getChunk(chunkPos.x, chunkPos.z, ChunkStatus.FULL, true);
+            if (isMarkedDecorated(level, chunkPos)) {
+                throw new GameTestAssertException("Test setup invalid: chunk " + chunkPos + " was already marked decorated before this test touched it");
+            }
+
+            NeoForge.EVENT_BUS.post(new ChunkEvent.Load(level.getChunkSource().getChunkNow(chunkPos.x, chunkPos.z), false));
+            for (int i = 0; i < 8; i++) {
+                NeoForge.EVENT_BUS.post(new LevelTickEvent.Post(() -> true, level));
+            }
+
+            if (!isMarkedDecorated(level, chunkPos)) {
+                throw new GameTestAssertException(
+                        "A non-new ChunkEvent.Load for an undecorated chunk must still queue and run decoration -- chunk " + chunkPos
+                                + " was never marked decorated. This is the exact partial-failure path comment 57332 flagged: a chunk whose decoration"
+                                + " never ran before a restart must be retried on its next load, not permanently skipped because it is no longer \"new\".");
+            }
+        } finally {
+            // Unload deferred to succeedAfterUnload below -- see its Javadoc for the real
+            // POI/SectionStorage race (comment 57385) unloading in this same tick caused.
         }
 
-        NeoForge.EVENT_BUS.post(new ChunkEvent.Load(level.getChunkSource().getChunkNow(chunkPos.x, chunkPos.z), false));
-        for (int i = 0; i < 8; i++) {
-            NeoForge.EVENT_BUS.post(new LevelTickEvent.Post(() -> true, level));
-        }
-
-        if (!isMarkedDecorated(level, chunkPos)) {
-            throw new GameTestAssertException(
-                    "A non-new ChunkEvent.Load for an undecorated chunk must still queue and run decoration -- chunk " + chunkPos
-                            + " was never marked decorated. This is the exact partial-failure path comment 57332 flagged: a chunk whose decoration"
-                            + " never ran before a restart must be retried on its next load, not permanently skipped because it is no longer \"new\".");
-        }
-
-        helper.succeed();
+        succeedAfterUnload(helper, helper.getLevel().getServer(), level);
     }
 
     // --- Real, unforced Normal-Survival natural-spawn run ---
@@ -555,6 +591,74 @@ public final class NetherFloorSpawnsGameTests {
         level.getChunkSource().addRegionTicket(TicketType.FORCED, centerChunk, ticketDistance, centerChunk, true);
     }
 
+    /**
+     * Jira follow-up (comment 57382): a real GameTestServer shutdown hang
+     * was root-caused (via a real {@code jstack} thread dump, reproduced
+     * locally) to {@code MinecraftServer#stopServer} synchronously saving
+     * every dirty chunk in every throwaway dynamic dimension this whole
+     * test suite creates and never unloads -- real, slow, single-threaded
+     * disk I/O (not a true deadlock: the responsible thread was observed
+     * actively writing a real region file, just with an enormous backlog
+     * built up across this many never-cleaned-up chunks). The
+     * {@code TicketType.FORCED} region ticket {@link #generateAndForceTickChunkGrid}
+     * adds was never removed, which both keeps those chunks loaded/dirty
+     * for the rest of the run and (via {@code forceTicks=true}) keeps them
+     * ticking indefinitely -- removing it the moment this test is done
+     * with them directly shrinks that shutdown backlog instead of leaving
+     * it to accumulate for the whole remaining run.
+     */
+    private static void releaseForceTickChunkGrid(ServerLevel level, BlockPos center, int radiusChunks) {
+        ChunkPos centerChunk = new ChunkPos(center);
+        int ticketDistance = radiusChunks + 3;
+        level.getChunkSource().removeRegionTicket(TicketType.FORCED, centerChunk, ticketDistance, centerChunk, true);
+    }
+
+    /**
+     * Discards a throwaway dynamic test dimension outright (rather than
+     * leaving it loaded until the whole {@code ./gradlew runGameTestServer}
+     * process finally shuts down) -- see {@link #releaseForceTickChunkGrid}'s
+     * Javadoc for the real shutdown-hang this directly addresses. Safe to
+     * call even if a {@code FakePlayerFactory} player is still "in" this
+     * level: {@link PlayerRemover#DEFAULT} handles removing/relocating any
+     * remaining players as part of the unload.
+     */
+    private static void unloadTestDimension(MinecraftServer server, ServerLevel level) {
+        DynamicDimensionRegistry.from(server).unloadDynamicDimension(level.dimension().location(), PlayerRemover.DEFAULT);
+    }
+
+    /**
+     * Jira follow-up (comment 57385, John's real root-cause): unloading a
+     * dynamic test dimension in the SAME tick as a block-state change that
+     * is still asynchronously queuing a {@code PoiManager.add} (point-of-
+     * interest tracking, fired from {@code ServerLevel.onBlockStateChange}
+     * -- including as part of a chunk's own generation pipeline, not only
+     * explicit block edits) can close/invalidate that POI's underlying
+     * {@code SectionStorage} while the queued write is still in flight.
+     * That write then blocks forever on {@code CompletableFuture.join()}
+     * against torn-down storage -- a real, reproducible deadlock (two
+     * matching {@code jcmd Thread.print} dumps, both in
+     * {@code SectionStorage.readColumn}), not the earlier, different
+     * save-backlog slowness this same investigation also found.
+     *
+     * <p>Fix: never unload in the same tick a test's own success condition
+     * fires. This defers both the unload AND {@code helper.succeed()} by
+     * {@link #UNLOAD_SETTLE_TICKS} real ticks, during which the test is
+     * still actively ticking (not yet resolved) -- giving any queued
+     * chunk/POI I/O from this test's own generation a real chance to drain
+     * via ordinary tick processing before storage is torn down.
+     */
+    private static final int UNLOAD_SETTLE_TICKS = 5;
+
+    private static void succeedAfterUnload(GameTestHelper helper, MinecraftServer server, ServerLevel... levels) {
+        long settleAtTick = helper.getTick() + UNLOAD_SETTLE_TICKS;
+        helper.runAtTickTime(settleAtTick, () -> {
+            for (ServerLevel level : levels) {
+                unloadTestDimension(server, level);
+            }
+            helper.succeed();
+        });
+    }
+
     private static boolean regionHasGlowstone(ServerLevel level, BlockPos center, int radiusChunks, int minY, int maxYExclusive) {
         int r = radiusChunks * 16 + 15;
         for (int x = center.getX() - r; x <= center.getX() + r; x++) {
@@ -624,18 +728,17 @@ public final class NetherFloorSpawnsGameTests {
         // against this test's own three resolution paths (safety net, failIf, succeedWhen)
         // each calling exit() more than once for the single enter() below.
         MobSpawningRuleScope.enter(terrain, server);
-        AtomicBoolean exited = new AtomicBoolean(false);
-        Runnable exitOnce = () -> {
-            if (exited.compareAndSet(false, true)) {
-                MobSpawningRuleScope.exit(terrain, server);
-            }
-        };
-        assertSharedMobSpawningRule(terrain, vanilla);
-
         BlockPos belowZeroCenter = new BlockPos(0, -40, 0);
         BlockPos aboveZeroCenter = new BlockPos(400, 80, 400);
         BlockPos vanillaBelowZeroCenter = new BlockPos(0, -40, 0);
-        int radiusChunks = 3;
+        // Jira follow-up (comment 57383/57384): John's own paired-snapshot diff isolated this
+        // test's own spawn_test_/spawn_vanilla_test_ dimensions as the last (and heaviest) real
+        // chunk-save work still draining at shutdown -- radius 2 (down from 3, matching
+        // MINECRAFT-606's own natural-run test) still keeps real entity-ticking active well
+        // past vanilla's 24-block min hostile-spawn distance, shrinking this test's own forced
+        // (and therefore force-ticked, dirtied, and eventually saved) chunk footprint.
+        int radiusChunks = 2;
+        assertSharedMobSpawningRule(terrain, vanilla);
 
         generateAndForceTickChunkGrid(terrain, belowZeroCenter, radiusChunks);
         generateAndForceTickChunkGrid(terrain, aboveZeroCenter, radiusChunks);
@@ -648,9 +751,48 @@ public final class NetherFloorSpawnsGameTests {
                 terrain.getChunkSource().getChunk(0, 0, ChunkStatus.FULL, true).getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, 0, 0),
                 terrain.getMinBuildHeight());
 
-        newSurvivalFakePlayer(terrain, "NaturalRunPositive", belowZeroCenter);
-        newSurvivalFakePlayer(terrain, "NaturalRunAboveZeroControl", aboveZeroCenter);
-        newSurvivalFakePlayer(vanilla, "NaturalRunVanillaControl", vanillaBelowZeroCenter);
+        var positivePlayer = newSurvivalFakePlayer(terrain, "NaturalRunPositive", belowZeroCenter);
+        var aboveZeroPlayer = newSurvivalFakePlayer(terrain, "NaturalRunAboveZeroControl", aboveZeroCenter);
+        var vanillaPlayer = newSurvivalFakePlayer(vanilla, "NaturalRunVanillaControl", vanillaBelowZeroCenter);
+
+        // RULE_DOMOBSPAWNING is one shared server-wide rule (see MobSpawningRuleScope's
+        // Javadoc) that other, concurrently-running GameTest methods in this same
+        // process (MINECRAFT-606's own natural-run test included) may ALSO be holding
+        // open at the same time -- enter/exit reference-counts instead of capturing a
+        // value, so this stays correct regardless of that overlap. exitOnce guards
+        // against this test's own three resolution paths (safety net, failIf, succeedWhen)
+        // each calling exit() more than once for the single enter() above.
+        AtomicBoolean exited = new AtomicBoolean(false);
+        Runnable exitOnce = () -> {
+            if (exited.compareAndSet(false, true)) {
+                MobSpawningRuleScope.exit(terrain, server);
+                // Jira follow-up (comment 57382): release the forced-tick tickets and
+                // discard both throwaway dimensions as soon as this test is actually
+                // done with them, instead of leaving them loaded (and dirty) for the
+                // rest of the run -- see releaseForceTickChunkGrid/unloadTestDimension's
+                // Javadoc for the real shutdown hang this fixes.
+                releaseForceTickChunkGrid(terrain, belowZeroCenter, radiusChunks);
+                releaseForceTickChunkGrid(terrain, aboveZeroCenter, radiusChunks);
+                releaseForceTickChunkGrid(vanilla, vanillaBelowZeroCenter, radiusChunks);
+                // Self-review follow-up (comment 57382's own fix attempt): discard the
+                // FakePlayers BEFORE unloading their dimensions. DynamicDimensionRegistry's
+                // own PlayerRemover.DEFAULT (used by unloadTestDimension below) calls real
+                // network-facing methods (ServerPlayer#sendSystemMessage, a real respawn
+                // teleport) on any player still in the level being unloaded -- exactly the
+                // documented FakePlayer/null-channel limitation this repo's own GameTest
+                // fixtures already work around elsewhere, but this time from code outside
+                // any single @GameTest method's own exception handling, so it crashed the
+                // entire server tick loop instead of just failing one test (reproduced
+                // locally: "Encountered an unexpected exception" / "Game test server
+                // crashed" with the exact known null-channel NullPointerException). With no
+                // players left in the level, PlayerRemover is never invoked at all.
+                positivePlayer.discard();
+                aboveZeroPlayer.discard();
+                vanillaPlayer.discard();
+                unloadTestDimension(server, terrain);
+                unloadTestDimension(server, vanilla);
+            }
+        };
 
         // Diagnostic finding (this head): scanning a radiusChunks=3 volume (up to ~107x107x384
         // blocks for the above-zero control) via regionHasGlowstone/regionHasNetherMonster on
@@ -664,6 +806,15 @@ public final class NetherFloorSpawnsGameTests {
         // exitOnce makes whichever of these three fires first the only one that counts).
         helper.runAtTickTime(2499, exitOnce);
 
+        // Jira follow-up (comment 57385): neither path below resolves the test
+        // the same tick its condition is first detected -- see succeedAfterUnload's
+        // Javadoc for the real POI/SectionStorage deadlock that caused (unloading in
+        // the same tick as a block-state change still queuing async POI work). Both
+        // instead schedule the actual cleanup+resolution a few real ticks later,
+        // during which the test keeps ticking normally (not yet resolved).
+        AtomicBoolean failureScheduled = new AtomicBoolean(false);
+        AtomicBoolean successScheduled = new AtomicBoolean(false);
+
         helper.failIf(() -> {
             if (helper.getTick() % SCAN_PERIOD_TICKS != 0) {
                 throw new GameTestAssertException("not due for a scan yet");
@@ -675,7 +826,13 @@ public final class NetherFloorSpawnsGameTests {
             if (!violatesAboveZero && !violatesVanilla) {
                 throw new GameTestAssertException("no negative-control violation yet");
             }
-            exitOnce.run();
+            if (failureScheduled.compareAndSet(false, true)) {
+                helper.runAtTickTime(helper.getTick() + UNLOAD_SETTLE_TICKS, () -> {
+                    exitOnce.run();
+                    helper.fail("A negative control violated (glowstone/Nether monster leaked above Y=0 or into plain vanilla minecraft:overworld)");
+                });
+            }
+            throw new GameTestAssertException("negative-control violation found, settling before failing");
         });
 
         helper.succeedWhen(() -> {
@@ -687,8 +844,14 @@ public final class NetherFloorSpawnsGameTests {
                         + ", any MONSTER-category entity currently present below Y=0: "
                         + regionMonsterTypeIds(terrain, belowZeroCenter, radiusChunks, terrain.getMinBuildHeight(), 0));
             }
-            LOGGER.info("MINECRAFT-605 natural-run: observed a real natural nether monster below Y=0 at tick {}", helper.getTick());
-            exitOnce.run();
+            if (successScheduled.compareAndSet(false, true)) {
+                LOGGER.info("MINECRAFT-605 natural-run: observed a real natural nether monster below Y=0 at tick {}", helper.getTick());
+                helper.runAtTickTime(helper.getTick() + UNLOAD_SETTLE_TICKS, () -> {
+                    exitOnce.run();
+                    helper.succeed();
+                });
+            }
+            throw new GameTestAssertException("positive found, settling before succeeding");
         });
     }
 

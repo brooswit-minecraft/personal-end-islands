@@ -152,29 +152,32 @@ public final class NetherFloorBiomeGameTests {
     @GameTest(template = "empty", timeoutTicks = 400)
     public static void belowSeamUsesRealVanillaNetherBiomes(GameTestHelper helper) {
         ServerLevel level = loadPresetOverworldTestDimension(helper.getLevel(), "below_seam_test");
-
-        int sampled = 0;
-        Set<ResourceKey<Biome>> distinctFound = new HashSet<>();
-        for (int x = 0; x < 64; x += 16) {
-            for (int z = 0; z < 64; z += 16) {
-                for (int y = -8; y >= -40; y -= 16) {
-                    Holder<Biome> biome = realBiomeAt(level, x, y, z);
-                    sampled++;
-                    ResourceKey<Biome> key = biome.unwrapKey().orElse(null);
-                    if (key == null || !VANILLA_NETHER_BIOMES.contains(key)) {
-                        throw new GameTestAssertException(
-                                "Below-seam position (" + x + "," + y + "," + z + ") resolved to a non-vanilla-Nether biome: " + biome);
+        try {
+            int sampled = 0;
+            Set<ResourceKey<Biome>> distinctFound = new HashSet<>();
+            for (int x = 0; x < 64; x += 16) {
+                for (int z = 0; z < 64; z += 16) {
+                    for (int y = -8; y >= -40; y -= 16) {
+                        Holder<Biome> biome = realBiomeAt(level, x, y, z);
+                        sampled++;
+                        ResourceKey<Biome> key = biome.unwrapKey().orElse(null);
+                        if (key == null || !VANILLA_NETHER_BIOMES.contains(key)) {
+                            throw new GameTestAssertException(
+                                    "Below-seam position (" + x + "," + y + "," + z + ") resolved to a non-vanilla-Nether biome: " + biome);
+                        }
+                        distinctFound.add(key);
                     }
-                    distinctFound.add(key);
                 }
             }
-        }
 
-        helper.getLevel().getServer().sendSystemMessage(
-                net.minecraft.network.chat.Component.literal(
-                        "[MINECRAFT-606] belowSeamUsesRealVanillaNetherBiomes sampled=" + sampled
-                                + " distinctNetherBiomes=" + distinctFound));
-        helper.succeed();
+            helper.getLevel().getServer().sendSystemMessage(
+                    net.minecraft.network.chat.Component.literal(
+                            "[MINECRAFT-606] belowSeamUsesRealVanillaNetherBiomes sampled=" + sampled
+                                    + " distinctNetherBiomes=" + distinctFound));
+        } finally {
+            // Unload deferred -- see succeedAfterUnload's Javadoc (comment 57385).
+        }
+        succeedAfterUnload(helper, helper.getLevel().getServer(), level);
     }
 
     /**
@@ -198,54 +201,63 @@ public final class NetherFloorBiomeGameTests {
     @GameTest(template = "empty", timeoutTicks = 400, required = false)
     public static void belowSeamBiomeDistributionIsNotDegenerate(GameTestHelper helper) {
         ServerLevel level = loadPresetOverworldTestDimension(helper.getLevel(), "distribution_test");
-
-        Set<ResourceKey<Biome>> distinctFound = new HashSet<>();
-        int sampled = 0;
-        for (int x = -288; x <= 288; x += 96) {
-            for (int z = -288; z <= 288; z += 96) {
-                Holder<Biome> biome = realBiomeAt(level, x, -32, z);
-                sampled++;
-                biome.unwrapKey().ifPresent(distinctFound::add);
+        try {
+            Set<ResourceKey<Biome>> distinctFound = new HashSet<>();
+            int sampled = 0;
+            // Jira follow-up (comment 57382): shrunk from a 7x7 (-288..288) grid -- see
+            // GEN_SAMPLE_RADIUS_CHUNKS's Javadoc for why total forced-chunk volume (not
+            // dimension count) is the real lever on this repo's real shutdown-hang fix.
+            for (int x = -192; x <= 192; x += 96) {
+                for (int z = -192; z <= 192; z += 96) {
+                    Holder<Biome> biome = realBiomeAt(level, x, -32, z);
+                    sampled++;
+                    biome.unwrapKey().ifPresent(distinctFound::add);
+                }
             }
+
+            helper.getLevel().getServer().sendSystemMessage(
+                    net.minecraft.network.chat.Component.literal(
+                            "[MINECRAFT-606] belowSeamBiomeDistributionIsNotDegenerate sampled=" + sampled
+                                    + " distinctNetherBiomes=" + distinctFound));
+
+            if (distinctFound.size() < 2) {
+                throw new GameTestAssertException(
+                        "Below-seam biome distribution degenerated to a single biome across " + sampled
+                                + " widely-spread samples: " + distinctFound
+                                + " -- reusing this preset's inherited Overworld climate sampling for Nether "
+                                + "biome selection does not produce real variety; a Nether-native climate "
+                                + "sampler is needed (see docs/overworld-nether-floor-biomes.md follow-up)");
+            }
+        } finally {
+            // Unload deferred -- see succeedAfterUnload's Javadoc (comment 57385).
         }
 
-        helper.getLevel().getServer().sendSystemMessage(
-                net.minecraft.network.chat.Component.literal(
-                        "[MINECRAFT-606] belowSeamBiomeDistributionIsNotDegenerate sampled=" + sampled
-                                + " distinctNetherBiomes=" + distinctFound));
-
-        if (distinctFound.size() < 2) {
-            throw new GameTestAssertException(
-                    "Below-seam biome distribution degenerated to a single biome across " + sampled
-                            + " widely-spread samples: " + distinctFound
-                            + " -- reusing this preset's inherited Overworld climate sampling for Nether "
-                            + "biome selection does not produce real variety; a Nether-native climate "
-                            + "sampler is needed (see docs/overworld-nether-floor-biomes.md follow-up)");
-        }
-
-        helper.succeed();
+        succeedAfterUnload(helper, helper.getLevel().getServer(), level);
     }
 
     @GameTest(template = "empty", timeoutTicks = 400)
     public static void aboveSeamMatchesVanillaOverworldBiomes(GameTestHelper helper) {
         ServerLevel ours = loadPresetOverworldTestDimension(helper.getLevel(), "above_seam_test");
         ServerLevel vanilla = loadVanillaOverworldTestDimension(helper.getLevel());
-
-        for (int x = 0; x < 64; x += 16) {
-            for (int z = 0; z < 64; z += 16) {
-                for (int y = 16; y <= 80; y += 32) {
-                    Holder<Biome> oursBiome = realBiomeAt(ours, x, y, z);
-                    Holder<Biome> vanillaBiome = realBiomeAt(vanilla, x, y, z);
-                    if (!oursBiome.equals(vanillaBiome)) {
-                        throw new GameTestAssertException(
-                                "At/above the seam, (" + x + "," + y + "," + z + ") resolved to " + oursBiome
-                                        + " in nether_floor_overworld but " + vanillaBiome + " in plain vanilla minecraft:overworld");
+        try {
+            for (int x = 0; x < 64; x += 16) {
+                for (int z = 0; z < 64; z += 16) {
+                    for (int y = 16; y <= 80; y += 32) {
+                        Holder<Biome> oursBiome = realBiomeAt(ours, x, y, z);
+                        Holder<Biome> vanillaBiome = realBiomeAt(vanilla, x, y, z);
+                        if (!oursBiome.equals(vanillaBiome)) {
+                            throw new GameTestAssertException(
+                                    "At/above the seam, (" + x + "," + y + "," + z + ") resolved to " + oursBiome
+                                            + " in nether_floor_overworld but " + vanillaBiome + " in plain vanilla minecraft:overworld");
+                        }
                     }
                 }
             }
+        } finally {
+            // Unload deferred -- see succeedAfterUnload's Javadoc (comment 57385).
         }
 
-        helper.succeed();
+        succeedAfterUnload(helper, helper.getLevel().getServer(), ours, vanilla);
     }
 
     /**
@@ -259,34 +271,37 @@ public final class NetherFloorBiomeGameTests {
     @GameTest(template = "empty", timeoutTicks = 400)
     public static void biomeSurvivesSerializationRoundTrip(GameTestHelper helper) {
         ServerLevel level = loadPresetOverworldTestDimension(helper.getLevel(), "roundtrip_test");
+        try {
+            ChunkPos chunkPos = new ChunkPos(3, -5);
+            ChunkAccess chunk = level.getChunkSource().getChunk(chunkPos.x, chunkPos.z, ChunkStatus.FULL, true);
+            int baseX = chunkPos.getMinBlockX();
+            int baseZ = chunkPos.getMinBlockZ();
 
-        ChunkPos chunkPos = new ChunkPos(3, -5);
-        ChunkAccess chunk = level.getChunkSource().getChunk(chunkPos.x, chunkPos.z, ChunkStatus.FULL, true);
-        int baseX = chunkPos.getMinBlockX();
-        int baseZ = chunkPos.getMinBlockZ();
+            Holder<Biome> belowBefore = realBiomeAt(level, baseX + 4, -32, baseZ + 4);
+            Holder<Biome> aboveBefore = realBiomeAt(level, baseX + 4, 48, baseZ + 4);
 
-        Holder<Biome> belowBefore = realBiomeAt(level, baseX + 4, -32, baseZ + 4);
-        Holder<Biome> aboveBefore = realBiomeAt(level, baseX + 4, 48, baseZ + 4);
+            CompoundTag tag = ChunkSerializer.write(level, chunk);
+            RegionStorageInfo storageInfo = new RegionStorageInfo("minecraft-606-test", level.dimension(), "chunk");
+            ProtoChunk reloaded = ChunkSerializer.read(level, level.getPoiManager(), storageInfo, chunkPos, tag);
 
-        CompoundTag tag = ChunkSerializer.write(level, chunk);
-        RegionStorageInfo storageInfo = new RegionStorageInfo("minecraft-606-test", level.dimension(), "chunk");
-        ProtoChunk reloaded = ChunkSerializer.read(level, level.getPoiManager(), storageInfo, chunkPos, tag);
+            Holder<Biome> belowAfter = reloaded.getNoiseBiome(
+                    net.minecraft.core.QuartPos.fromBlock(baseX + 4), net.minecraft.core.QuartPos.fromBlock(-32), net.minecraft.core.QuartPos.fromBlock(baseZ + 4));
+            Holder<Biome> aboveAfter = reloaded.getNoiseBiome(
+                    net.minecraft.core.QuartPos.fromBlock(baseX + 4), net.minecraft.core.QuartPos.fromBlock(48), net.minecraft.core.QuartPos.fromBlock(baseZ + 4));
 
-        Holder<Biome> belowAfter = reloaded.getNoiseBiome(
-                net.minecraft.core.QuartPos.fromBlock(baseX + 4), net.minecraft.core.QuartPos.fromBlock(-32), net.minecraft.core.QuartPos.fromBlock(baseZ + 4));
-        Holder<Biome> aboveAfter = reloaded.getNoiseBiome(
-                net.minecraft.core.QuartPos.fromBlock(baseX + 4), net.minecraft.core.QuartPos.fromBlock(48), net.minecraft.core.QuartPos.fromBlock(baseZ + 4));
-
-        if (!belowBefore.equals(belowAfter)) {
-            throw new GameTestAssertException(
-                    "Below-seam biome changed across a serialize/deserialize round trip: " + belowBefore + " -> " + belowAfter);
+            if (!belowBefore.equals(belowAfter)) {
+                throw new GameTestAssertException(
+                        "Below-seam biome changed across a serialize/deserialize round trip: " + belowBefore + " -> " + belowAfter);
+            }
+            if (!aboveBefore.equals(aboveAfter)) {
+                throw new GameTestAssertException(
+                        "Above-seam biome changed across a serialize/deserialize round trip: " + aboveBefore + " -> " + aboveAfter);
+            }
+        } finally {
+            // Unload deferred -- see succeedAfterUnload's Javadoc (comment 57385).
         }
-        if (!aboveBefore.equals(aboveAfter)) {
-            throw new GameTestAssertException(
-                    "Above-seam biome changed across a serialize/deserialize round trip: " + aboveBefore + " -> " + aboveAfter);
-        }
 
-        helper.succeed();
+        succeedAfterUnload(helper, helper.getLevel().getServer(), level);
     }
 
     /**
@@ -299,25 +314,28 @@ public final class NetherFloorBiomeGameTests {
     @GameTest(template = "empty", timeoutTicks = 400)
     public static void belowSeamBiomesCarryRealNetherMonsterSpawns(GameTestHelper helper) {
         ServerLevel level = loadPresetOverworldTestDimension(helper.getLevel(), "mobdata_test");
-
-        Set<String> foundMonsterNames = new HashSet<>();
-        for (int x = -96; x <= 96; x += 32) {
-            for (int z = -96; z <= 96; z += 32) {
-                Holder<Biome> biome = realBiomeAt(level, x, -32, z);
-                biome.value().getMobSettings().getMobs(MobCategory.MONSTER).unwrap()
-                        .forEach(data -> foundMonsterNames.add(data.type.getDescription().getString()));
+        try {
+            Set<String> foundMonsterNames = new HashSet<>();
+            for (int x = -64; x <= 64; x += 32) {
+                for (int z = -64; z <= 64; z += 32) {
+                    Holder<Biome> biome = realBiomeAt(level, x, -32, z);
+                    biome.value().getMobSettings().getMobs(MobCategory.MONSTER).unwrap()
+                            .forEach(data -> foundMonsterNames.add(data.type.getDescription().getString()));
+                }
             }
+
+            helper.getLevel().getServer().sendSystemMessage(
+                    net.minecraft.network.chat.Component.literal(
+                            "[MINECRAFT-606] belowSeamBiomesCarryRealNetherMonsterSpawns monsters=" + foundMonsterNames));
+
+            if (foundMonsterNames.isEmpty()) {
+                throw new GameTestAssertException("No real vanilla Nether-biome monster spawn data found below the seam at all");
+            }
+        } finally {
+            // Unload deferred -- see succeedAfterUnload's Javadoc (comment 57385).
         }
 
-        helper.getLevel().getServer().sendSystemMessage(
-                net.minecraft.network.chat.Component.literal(
-                        "[MINECRAFT-606] belowSeamBiomesCarryRealNetherMonsterSpawns monsters=" + foundMonsterNames));
-
-        if (foundMonsterNames.isEmpty()) {
-            throw new GameTestAssertException("No real vanilla Nether-biome monster spawn data found below the seam at all");
-        }
-
-        helper.succeed();
+        succeedAfterUnload(helper, helper.getLevel().getServer(), level);
     }
 
     // --- Real production-generation evidence (review follow-up: metadata checks above are not enough) ---
@@ -332,7 +350,12 @@ public final class NetherFloorBiomeGameTests {
 
     private static final Logger LOGGER = LogUtils.getLogger();
 
-    private static final int GEN_SAMPLE_RADIUS_CHUNKS = 3; // 7x7 grid -- kept small to limit this test's own added wall-clock load on the shared GameTestServer run (see docs/overworld-nether-floor-biomes.md's flagged extra-flake investigation)
+    // Jira follow-up (comment 57382): the real shutdown hang this repo hit was root-caused
+    // to ChunkMap#isExistingChunkFull -- a disk-read-then-decide check paid once per dirty,
+    // not-yet-promoted-to-LevelChunk chunk at save time -- scaling with TOTAL chunks this
+    // whole slice force-generates, not with dimension count. 5x5 (down from an earlier
+    // 7x7) keeps real coverage while meaningfully shrinking that total.
+    private static final int GEN_SAMPLE_RADIUS_CHUNKS = 2; // 5x5 grid
 
     /**
      * Forces real generation of an 11x11 chunk grid around the origin and
@@ -391,6 +414,16 @@ public final class NetherFloorBiomeGameTests {
     @GameTest(template = "empty", timeoutTicks = 800)
     public static void realGenerationProducesSoulSandWartGlowstoneAndRuinBelowSeam(GameTestHelper helper) {
         ServerLevel level = loadPresetOverworldTestDimension(helper.getLevel(), "real_gen_test");
+        // Jira follow-up (comment 57382): this test force-generates an 11x11 chunk grid --
+        // real, substantial chunk data that must otherwise sit dirty in this throwaway
+        // dimension until the whole GameTestServer process finally shuts down (see
+        // NetherFloorSpawnsGameTests#unloadTestDimension's Javadoc for the real shutdown
+        // hang this class of leak caused). Discard it as soon as this test is done.
+        realGenerationProducesSoulSandWartGlowstoneAndRuinBelowSeamImpl(helper, level);
+        succeedAfterUnload(helper, helper.getLevel().getServer(), level);
+    }
+
+    private static void realGenerationProducesSoulSandWartGlowstoneAndRuinBelowSeamImpl(GameTestHelper helper, ServerLevel level) {
         int minY = level.getMinBuildHeight();
 
         List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
@@ -439,24 +472,25 @@ public final class NetherFloorBiomeGameTests {
                             + "so a missing ruin-only signal (nether_wart/ruin_spawner/ruin_nether_bricks) on an unlucky "
                             + "seed is a real possibility, not necessarily a regression; re-run or widen the sample.");
         }
-
-        helper.succeed();
     }
 
     @GameTest(template = "empty", timeoutTicks = 800)
     public static void realGenerationNeverProducesRuinOrGlowstoneAboveSeam(GameTestHelper helper) {
         ServerLevel level = loadPresetOverworldTestDimension(helper.getLevel(), "real_gen_control_test");
+        try {
+            List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
 
-        List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
-
-        boolean leak = regionHasBlock(level, chunkPositions, 0, level.getMaxBuildHeight(), Blocks.GLOWSTONE)
-                || regionHasBlock(level, chunkPositions, 0, level.getMaxBuildHeight(), Blocks.SPAWNER)
-                || regionHasBlock(level, chunkPositions, 0, level.getMaxBuildHeight(), Blocks.NETHER_WART);
-        if (leak) {
-            throw new GameTestAssertException("Found glowstone/spawner/Nether-wart at or above the seam -- this slice must never alter Y>=0 generation");
+            boolean leak = regionHasBlock(level, chunkPositions, 0, level.getMaxBuildHeight(), Blocks.GLOWSTONE)
+                    || regionHasBlock(level, chunkPositions, 0, level.getMaxBuildHeight(), Blocks.SPAWNER)
+                    || regionHasBlock(level, chunkPositions, 0, level.getMaxBuildHeight(), Blocks.NETHER_WART);
+            if (leak) {
+                throw new GameTestAssertException("Found glowstone/spawner/Nether-wart at or above the seam -- this slice must never alter Y>=0 generation");
+            }
+        } finally {
+            // Unload deferred -- see succeedAfterUnload's Javadoc (comment 57385).
         }
 
-        helper.succeed();
+        succeedAfterUnload(helper, helper.getLevel().getServer(), level);
     }
 
     // --- Real, unforced Normal-Survival natural-spawn run (same proven technique as MINECRAFT-605) ---
@@ -484,6 +518,30 @@ public final class NetherFloorBiomeGameTests {
             }
         }
         level.getChunkSource().addRegionTicket(TicketType.FORCED, centerChunk, radiusChunks + 3, centerChunk, true);
+    }
+
+    /** See {@code NetherFloorSpawnsGameTests#releaseForceTickChunkGrid}'s Javadoc for the real shutdown hang this fixes. */
+    private static void releaseForceTickChunkGrid(ServerLevel level, BlockPos center, int radiusChunks) {
+        ChunkPos centerChunk = new ChunkPos(center);
+        level.getChunkSource().removeRegionTicket(TicketType.FORCED, centerChunk, radiusChunks + 3, centerChunk, true);
+    }
+
+    /** See {@code NetherFloorSpawnsGameTests#unloadTestDimension}'s Javadoc. */
+    private static void unloadTestDimension(MinecraftServer server, ServerLevel level) {
+        DynamicDimensionRegistry.from(server).unloadDynamicDimension(
+                level.dimension().location(), dev.galacticraft.dynamicdimensions.api.PlayerRemover.DEFAULT);
+    }
+
+    /** See {@code NetherFloorSpawnsGameTests#succeedAfterUnload}'s Javadoc for the real POI/SectionStorage deadlock (comment 57385) this avoids. */
+    private static final int UNLOAD_SETTLE_TICKS = 5;
+
+    private static void succeedAfterUnload(GameTestHelper helper, MinecraftServer server, ServerLevel... levels) {
+        helper.runAtTickTime(helper.getTick() + UNLOAD_SETTLE_TICKS, () -> {
+            for (ServerLevel level : levels) {
+                unloadTestDimension(server, level);
+            }
+            helper.succeed();
+        });
     }
 
     private static boolean regionHasNetherMonster(ServerLevel level, BlockPos center, int radiusChunks, int minY, int maxYExclusive) {
@@ -533,27 +591,53 @@ public final class NetherFloorBiomeGameTests {
         terrain.setSpawnSettings(true, true);
         vanilla.setSpawnSettings(true, true);
         MobSpawningRuleScope.enter(terrain, server);
-        java.util.concurrent.atomic.AtomicBoolean exited = new java.util.concurrent.atomic.AtomicBoolean(false);
-        Runnable exitOnce = () -> {
-            if (exited.compareAndSet(false, true)) {
-                MobSpawningRuleScope.exit(terrain, server);
-            }
-        };
-
         BlockPos belowZeroCenter = new BlockPos(0, -32, 0);
         BlockPos aboveZeroCenter = new BlockPos(400, 80, 400);
         BlockPos vanillaBelowZeroCenter = new BlockPos(0, -32, 0);
-        int radiusChunks = 3;
+        // Jira follow-up (comment 57382): radius 2 (down from 3, matching
+        // MINECRAFT-605's own radius+3=5 ticket-distance margin) still keeps real
+        // entity-ticking active well past vanilla's 24-block min hostile-spawn
+        // distance, and the real monster positive has consistently landed at
+        // tick ~20 regardless -- shrinks this test's own forced-chunk volume
+        // (one of the two heaviest contributors to the real shutdown-hang this
+        // slice's own additions caused; see GEN_SAMPLE_RADIUS_CHUNKS's Javadoc).
+        int radiusChunks = 2;
 
         generateAndForceTickChunkGrid(terrain, belowZeroCenter, radiusChunks);
         generateAndForceTickChunkGrid(terrain, aboveZeroCenter, radiusChunks);
         generateAndForceTickChunkGrid(vanilla, vanillaBelowZeroCenter, radiusChunks);
 
-        newSurvivalFakePlayer(terrain, "MC606NaturalRunPositive", belowZeroCenter);
-        newSurvivalFakePlayer(terrain, "MC606NaturalRunAboveZeroControl", aboveZeroCenter);
-        newSurvivalFakePlayer(vanilla, "MC606NaturalRunVanillaControl", vanillaBelowZeroCenter);
+        var positivePlayer = newSurvivalFakePlayer(terrain, "MC606NaturalRunPositive", belowZeroCenter);
+        var aboveZeroPlayer = newSurvivalFakePlayer(terrain, "MC606NaturalRunAboveZeroControl", aboveZeroCenter);
+        var vanillaPlayer = newSurvivalFakePlayer(vanilla, "MC606NaturalRunVanillaControl", vanillaBelowZeroCenter);
+
+        java.util.concurrent.atomic.AtomicBoolean exited = new java.util.concurrent.atomic.AtomicBoolean(false);
+        Runnable exitOnce = () -> {
+            if (exited.compareAndSet(false, true)) {
+                MobSpawningRuleScope.exit(terrain, server);
+                releaseForceTickChunkGrid(terrain, belowZeroCenter, radiusChunks);
+                releaseForceTickChunkGrid(terrain, aboveZeroCenter, radiusChunks);
+                releaseForceTickChunkGrid(vanilla, vanillaBelowZeroCenter, radiusChunks);
+                // See NetherFloorSpawnsGameTests's exitOnce Javadoc comment for why these
+                // must be discarded BEFORE unloading their dimensions (PlayerRemover.DEFAULT
+                // calls real network-facing methods on any player still present, which
+                // crashed the whole server tick loop with the FakePlayer null-channel issue
+                // when first tried without this).
+                positivePlayer.discard();
+                aboveZeroPlayer.discard();
+                vanillaPlayer.discard();
+                unloadTestDimension(server, terrain);
+                unloadTestDimension(server, vanilla);
+            }
+        };
 
         helper.runAtTickTime(2499, exitOnce);
+
+        // Jira follow-up (comment 57385): neither path resolves in the same tick its
+        // condition is detected -- see NetherFloorSpawnsGameTests#succeedAfterUnload's
+        // Javadoc for the real POI/SectionStorage deadlock that caused.
+        java.util.concurrent.atomic.AtomicBoolean failureScheduled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicBoolean successScheduled = new java.util.concurrent.atomic.AtomicBoolean(false);
 
         helper.failIf(() -> {
             if (helper.getTick() % 20 != 0) {
@@ -564,7 +648,13 @@ public final class NetherFloorBiomeGameTests {
             if (!violatesAboveZero && !violatesVanilla) {
                 throw new GameTestAssertException("no negative-control violation yet");
             }
-            exitOnce.run();
+            if (failureScheduled.compareAndSet(false, true)) {
+                helper.runAtTickTime(helper.getTick() + UNLOAD_SETTLE_TICKS, () -> {
+                    exitOnce.run();
+                    helper.fail("A negative control violated (real Nether monster leaked above Y=0 or into plain vanilla minecraft:overworld)");
+                });
+            }
+            throw new GameTestAssertException("negative-control violation found, settling before failing");
         });
 
         helper.succeedWhen(() -> {
@@ -574,8 +664,14 @@ public final class NetherFloorBiomeGameTests {
             if (!regionHasNetherMonster(terrain, belowZeroCenter, radiusChunks, terrain.getMinBuildHeight(), 0)) {
                 throw new GameTestAssertException("no natural ghast/piglin/hoglin/zombified_piglin/magma_cube observed below Y=0 yet");
             }
-            LOGGER.info("MINECRAFT-606 natural-run: observed a real natural nether monster in the real-biome preset below Y=0 at tick {}", helper.getTick());
-            exitOnce.run();
+            if (successScheduled.compareAndSet(false, true)) {
+                LOGGER.info("MINECRAFT-606 natural-run: observed a real natural nether monster in the real-biome preset below Y=0 at tick {}", helper.getTick());
+                helper.runAtTickTime(helper.getTick() + UNLOAD_SETTLE_TICKS, () -> {
+                    exitOnce.run();
+                    helper.succeed();
+                });
+            }
+            throw new GameTestAssertException("positive found, settling before succeeding");
         });
     }
 }

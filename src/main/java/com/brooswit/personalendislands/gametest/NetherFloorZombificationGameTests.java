@@ -118,35 +118,47 @@ public final class NetherFloorZombificationGameTests {
     public static void hoglinBelowSeamDoesNotConvertButDoesAboveAndInVanillaOverworld(GameTestHelper helper) {
         ServerLevel preset = loadPresetOverworldTestDimension(helper.getLevel(), "zombification_preset_test");
         ServerLevel vanilla = loadVanillaOverworldTestDimension(helper.getLevel());
+        try {
+            if (!NetherFloorOverworldPreset.isActiveBelowZero(preset, -20)) {
+                throw new GameTestAssertException("Test setup invalid: Y=-20 is not reported as below the seam in the preset test dimension");
+            }
 
-        if (!NetherFloorOverworldPreset.isActiveBelowZero(preset, -20)) {
-            throw new GameTestAssertException("Test setup invalid: Y=-20 is not reported as below the seam in the preset test dimension");
+            Hoglin belowSeam = spawnAdultHoglin(preset, new BlockPos(0, -20, 0));
+            Hoglin aboveSeam = spawnAdultHoglin(preset, new BlockPos(0, 80, 0));
+            Hoglin vanillaOverworld = spawnAdultHoglin(vanilla, new BlockPos(0, 80, 0));
+
+            tickRepeatedly(belowSeam, 320);
+            tickRepeatedly(aboveSeam, 320);
+            tickRepeatedly(vanillaOverworld, 320);
+
+            if (belowSeam.isRemoved()) {
+                throw new GameTestAssertException(
+                        "A hoglin below Y=0 in the nether_floor_overworld preset converted to a Zoglin after 320 ticks -- "
+                                + "NetherFloorZombificationHandler must suppress this below the seam");
+            }
+            if (!aboveSeam.isRemoved()) {
+                throw new GameTestAssertException(
+                        "A hoglin at Y=80 (above the seam) in the SAME preset did not convert after 320 ticks -- "
+                                + "the zombification suppression must not leak above the seam");
+            }
+            if (!vanillaOverworld.isRemoved()) {
+                throw new GameTestAssertException(
+                        "A hoglin in a normal minecraft:overworld generator did not convert after 320 ticks -- "
+                                + "ordinary Overworld worlds must be completely unaffected by this slice");
+            }
+        } finally {
+            // Unload deferred a few real ticks -- see NetherFloorSpawnsGameTests#succeedAfterUnload's
+            // Javadoc for the real POI/SectionStorage deadlock (comment 57385) unloading in the
+            // same tick as this test's own chunk-generation/entity work could otherwise cause.
         }
 
-        Hoglin belowSeam = spawnAdultHoglin(preset, new BlockPos(0, -20, 0));
-        Hoglin aboveSeam = spawnAdultHoglin(preset, new BlockPos(0, 80, 0));
-        Hoglin vanillaOverworld = spawnAdultHoglin(vanilla, new BlockPos(0, 80, 0));
-
-        tickRepeatedly(belowSeam, 320);
-        tickRepeatedly(aboveSeam, 320);
-        tickRepeatedly(vanillaOverworld, 320);
-
-        if (belowSeam.isRemoved()) {
-            throw new GameTestAssertException(
-                    "A hoglin below Y=0 in the nether_floor_overworld preset converted to a Zoglin after 320 ticks -- "
-                            + "NetherFloorZombificationHandler must suppress this below the seam");
-        }
-        if (!aboveSeam.isRemoved()) {
-            throw new GameTestAssertException(
-                    "A hoglin at Y=80 (above the seam) in the SAME preset did not convert after 320 ticks -- "
-                            + "the zombification suppression must not leak above the seam");
-        }
-        if (!vanillaOverworld.isRemoved()) {
-            throw new GameTestAssertException(
-                    "A hoglin in a normal minecraft:overworld generator did not convert after 320 ticks -- "
-                            + "ordinary Overworld worlds must be completely unaffected by this slice");
-        }
-
-        helper.succeed();
+        MinecraftServer server = helper.getLevel().getServer();
+        helper.runAtTickTime(helper.getTick() + 5, () -> {
+            DynamicDimensionRegistry.from(server).unloadDynamicDimension(
+                    preset.dimension().location(), dev.galacticraft.dynamicdimensions.api.PlayerRemover.DEFAULT);
+            DynamicDimensionRegistry.from(server).unloadDynamicDimension(
+                    vanilla.dimension().location(), dev.galacticraft.dynamicdimensions.api.PlayerRemover.DEFAULT);
+            helper.succeed();
+        });
     }
 }

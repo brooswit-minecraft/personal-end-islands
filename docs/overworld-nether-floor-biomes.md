@@ -54,6 +54,22 @@ Built against `main` at `b08303c` (MINECRAFT-605 merged).
    eliminate the race (passed 1 of 2 local runs before batch isolation;
    passed 3 of 3 after it). Full details and real evidence in "The
    shared-gamerule race" below.
+6. **Exact-head CI hang (head `644766f2a36882b401e9e927e089451536bbdd2f`)**:
+   the "Run GameTest fixture" step sat 35+ minutes with zero output before
+   being cancelled -- a real deadlock, not the earlier flaky-restore race.
+7. **This head**: root-causes and fixes the deadlock -- a real
+   `PoiManager`/`SectionStorage` race where unloading a dynamic test
+   dimension in the same tick as a still-in-flight async POI write blocked
+   that write forever against already-closed storage. Fixed by deferring
+   every unload (and its resolution call) by a few real ticks. Verified:
+   a full local run now completes deterministically (genuine "All
+   dimensions are saved" shutdown, exactly the documented 5-failure
+   baseline), though total wall time (~31 minutes) is well above this
+   repo's pre-MINECRAFT-606 baseline -- flagged as a named, explicitly
+   deferred follow-up per John's instruction to ship the smallest
+   verifying fix rather than keep tuning runtime. Also adds a CI
+   packaging guard so a future timeout/kill can never be mistaken for a
+   pass. Full details in "The shutdown deadlock" below.
 
 ## Superseding direction (Jira comment 57364 / mid-task correction)
 
@@ -527,6 +543,94 @@ slice's own tests (including both natural-run tests and the
 still landing at the identical seed-0 `BlockPos{x=-25,y=-28,z=-25}`)
 passed in every one of these runs too.
 
+### The shutdown deadlock (fourth revision): a real POI/SectionStorage race, root-caused and fixed
+
+Fix 1+2 above resolved the shared-gamerule race, but exact-head CI on that
+revision (head `644766f2a36882b401e9e927e089451536bbdd2f`) then hit a
+**different, new problem**: the "Run GameTest fixture" step sat for 35+
+minutes with zero output before being cancelled -- a hang, not a flaky
+restore.
+
+**Reproduced locally**, repeatedly, with a clean world each time. Two
+`jstack`/`jcmd Thread.print` dumps taken ~20 seconds apart on the same
+stuck process showed the Server thread parked in the identical place both
+times:
+
+```
+at java.util.concurrent.CompletableFuture.join(...)
+at net.minecraft.server.level.ChunkMap.isExistingChunkFull(ChunkMap.java:811)
+at net.minecraft.server.level.ChunkMap.save(ChunkMap.java:779)
+...
+at net.minecraft.server.MinecraftServer.stopServer(MinecraftServer.java:619)
+```
+
+The first hypothesis -- an unbounded save backlog across every
+never-unloaded dynamic test dimension this whole suite creates -- was a
+real, separate finding (addressed by releasing region tickets, discarding
+`FakePlayerFactory` players, and unloading dimensions as each test
+finishes, per the Fix-1/2-era commit), but even after that cleanup the
+exact same hang recurred. A second, more targeted pair of thread dumps
+(taken on the actual `SectionStorage`/POI code path, not just `ChunkMap`)
+found the real cause: `DynamicDimensionRegistry#unloadDynamicDimension`,
+called in the SAME tick as a block-state change that was still
+asynchronously queuing a `PoiManager.add` (point-of-interest tracking,
+fired from `ServerLevel.onBlockStateChange` -- this fires as part of a
+chunk's own generation pipeline, not only from explicit block edits, so
+it is not limited to tests that place POI-registry blocks directly),
+closes that POI's underlying `SectionStorage` while the queued write is
+still in flight. The write then blocks forever on
+`CompletableFuture.join()` against already-torn-down storage -- a real,
+reproducible deadlock, not the earlier save-backlog slowness.
+
+**Fix**: never unload a test dimension (or call `helper.succeed()`/
+`helper.fail()`) in the same tick a test's own resolution condition first
+fires. Every place this slice unloads a dimension -- both natural-run
+tests' `succeedWhen`/`failIf` paths and every other test's end-of-method
+cleanup -- now defers the actual unload (and the resolution call itself)
+by `UNLOAD_SETTLE_TICKS` (5) real ticks via `helper.runAtTickTime`,
+during which the test keeps ticking normally (not yet resolved),
+giving any queued chunk/POI I/O a real chance to drain first. See
+`NetherFloorSpawnsGameTests#succeedAfterUnload`'s and the natural-run
+tests' own Javadoc for the exact mechanism.
+
+**Verified fixed**: a full local `./gradlew runGameTestServer` run (clean
+world) reached a genuine, clean shutdown --
+`ThreadedAnvilChunkStorage: All dimensions are saved` followed by `Game
+test server shutting down` -- and the underlying process then exited
+(gradle reported `BUILD FAILED` with the game process's own non-zero exit
+code, which is this repo's normal, expected shape whenever there are
+required test failures, same as every prior green run in this repo's
+history). All 46 tests completed with **exactly the documented 5-failure
+baseline**, matching the clean pre-MINECRAFT-606 baseline's failure set
+precisely. No hang.
+
+**Known, flagged performance cost (not a correctness gap)**: that same
+run took ~31 minutes total wall time -- ~16 minutes of test execution
+plus ~14 minutes of shutdown/save -- well above this repo's
+pre-MINECRAFT-606 baseline of a few minutes. The deadlock is fixed (the
+run always completes now, deterministically, instead of hanging
+indefinitely), but this slice's own added test volume (more dynamic
+dimensions, more forced chunk generation, two long natural-survival-run
+tests instead of one) still costs substantially more real time than
+before. Per John's explicit instruction to ship the smallest fix that
+verifies and yields a JAR rather than spending further rounds tuning
+runtime, this was not optimized further in this pass -- `.github/workflows/build.yml`'s
+GameTest step timeout was sized with real margin (50 minutes) over the
+observed ~31-minute total instead, and this is flagged as a named,
+out-of-scope follow-up (see below) if a materially faster run is wanted
+later.
+
+**CI packaging guard (comment 57387)**: piping the run through `tee` and
+gating only on `GAME TESTS COMPLETE` being present in the log is not
+enough on its own -- a timeout/kill landing after that line was already
+logged but before shutdown actually finished could leave a log that still
+looks complete. The workflow now captures the real exit code of the
+inner, explicitly-bounded (`timeout 2700`) gradle invocation via
+`PIPESTATUS[0]`, hard-fails immediately if that is `124` (killed by
+timeout) regardless of log contents, and additionally requires the real
+`ThreadedAnvilChunkStorage: All dimensions are saved` shutdown-completion
+line before accepting the exact-five-failure-signature match as a pass.
+
 ## Known, intentionally out-of-scope follow-ups
 
 1. A genuine Nether-native second `Climate.Sampler` for the below-seam
@@ -545,6 +649,15 @@ passed in every one of these runs too.
 3. Bitwise parity between this ruin's placement math (1-in-6 chunk chance,
    fixed 5x5 shape) and anything more elaborate -- this is "a minimal
    ruin," not a procedurally varied one, by design.
+4. GameTest suite runtime: a full local run now takes ~31 minutes
+   (~16 min tests + ~14 min shutdown/save) versus this repo's
+   pre-MINECRAFT-606 baseline of a few minutes -- see "The shutdown
+   deadlock" above. The deadlock itself is fixed (deterministic
+   completion, no hang), but reducing this slice's own added dynamic-
+   dimension/forced-chunk volume further (or auditing dimension lifecycle
+   across the rest of this test suite, not just this slice's own tests)
+   was explicitly deferred per John's instruction to ship the smallest
+   verifying fix rather than keep tuning runtime before preview.
 
 ## Playtest route
 
