@@ -6,6 +6,7 @@ import com.brooswit.personalendislands.PersonalEndIslandsMod;
 import dev.galacticraft.dynamicdimensions.api.DynamicDimensionRegistry;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.core.QuartPos;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTest;
@@ -20,6 +21,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.biome.BiomeSource;
+import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists;
@@ -237,14 +239,80 @@ public final class NetherFloorBiomeGameTests {
     }
 
     /**
-     * MINECRAFT-608: {@code NetherFloorBiomeSource} must track the same
-     * contoured seam the terrain uses ({@link NetherFloorOverworldPreset#seamHeight})
-     * rather than splitting at a fixed Y=0 line. For several columns with
-     * genuinely different local seam heights, confirms biome selection
-     * flips sides exactly where the local seam says it should: real vanilla
-     * Nether biome a couple of blocks below the local seam, and the same
-     * biome vanilla {@code minecraft:overworld} would pick a couple of
-     * blocks above it.
+     * MINECRAFT-608 follow-up (John's finding on hosted run 47633942031):
+     * the first head of this test failed at (0,3,160), seam 0.1265 -- not a
+     * real alignment bug, a test-margin bug. {@code NetherFloorBiomeSource}
+     * decides a whole 4-block quart cell at once (keyed off that cell's own
+     * min-corner block, {@code QuartPos.toBlock}), and the real in-game
+     * lookup ({@link ServerLevel#getBiome}, via {@code BiomeManager}) blends
+     * across a small neighborhood of quart cells on top of that -- so
+     * "2 blocks above a seam at 0.1265" can still land inside (or be
+     * blended from) the SAME quart cell the seam's own column resolves as
+     * below-seam. A margin has to clear both the 4-block quart-cell
+     * quantization and that blend kernel, not just the raw seam value.
+     * {@link #QUART_BLEND_SAFETY_MARGIN_BLOCKS} (matching the margin
+     * {@link #aboveSeamMatchesVanillaOverworldBiomes}/{@link #belowSeamUsesRealVanillaNetherBiomes}
+     * already use successfully against a flat seam) is added on both sides
+     * of the local seam here instead.
+     */
+    private static final int QUART_BLEND_SAFETY_MARGIN_BLOCKS = 16;
+
+    /**
+     * Direct, cell-level check decoupled from in-game blending: for a quart
+     * cell whose own min-corner block is unambiguously below/above the
+     * local seam (by at least {@link #QUART_BLEND_SAFETY_MARGIN_BLOCKS}),
+     * {@link NetherFloorBiomeSource#isBelowSeam} must agree -- this is the
+     * real production decision the biome source makes per cell, exercised
+     * directly rather than through {@code ServerLevel#getBiome}'s
+     * additional blending.
+     */
+    @GameTest(template = "empty", timeoutTicks = 400)
+    public static void biomeSourceCellSelectionTracksLocalSeamHeight(GameTestHelper helper) {
+        ServerLevel ours = loadPresetOverworldTestDimension(helper.getLevel(), "seam_cell_alignment_test");
+        try {
+            Climate.Sampler sampler = ours.getChunkSource().randomState().sampler();
+            int checked = 0;
+            for (int x = 0; x < 256; x += 16) {
+                for (int z = 0; z < 256; z += 16) {
+                    double seam = NetherFloorOverworldPreset.seamHeight(ours, x, z);
+
+                    int belowQuartY = QuartPos.fromBlock((int) Math.floor(seam) - QUART_BLEND_SAFETY_MARGIN_BLOCKS);
+                    boolean belowResult = NetherFloorBiomeSource.isBelowSeam(sampler, QuartPos.fromBlock(x), belowQuartY, QuartPos.fromBlock(z));
+                    if (!belowResult) {
+                        throw new GameTestAssertException(
+                                "isBelowSeam at quart y=" + belowQuartY + " (block " + QuartPos.toBlock(belowQuartY) + "), "
+                                        + QUART_BLEND_SAFETY_MARGIN_BLOCKS + " blocks below local seam " + seam + " at (" + x + "," + z + "), returned false");
+                    }
+
+                    int aboveQuartY = QuartPos.fromBlock((int) Math.ceil(seam) + QUART_BLEND_SAFETY_MARGIN_BLOCKS);
+                    boolean aboveResult = NetherFloorBiomeSource.isBelowSeam(sampler, QuartPos.fromBlock(x), aboveQuartY, QuartPos.fromBlock(z));
+                    if (aboveResult) {
+                        throw new GameTestAssertException(
+                                "isBelowSeam at quart y=" + aboveQuartY + " (block " + QuartPos.toBlock(aboveQuartY) + "), "
+                                        + QUART_BLEND_SAFETY_MARGIN_BLOCKS + " blocks above local seam " + seam + " at (" + x + "," + z + "), returned true");
+                    }
+                    checked++;
+                }
+            }
+            if (checked == 0) {
+                throw new GameTestAssertException("No columns were actually checked");
+            }
+        } finally {
+            // Unload deferred -- see succeedAfterUnload's Javadoc (comment 57385).
+        }
+
+        succeedAfterUnload(helper, helper.getLevel().getServer(), ours);
+    }
+
+    /**
+     * In-game check (real {@link ServerLevel#getBiome}, with its quart-cell
+     * blending): for several columns with genuinely different local seam
+     * heights, confirms biome selection flips sides exactly where the local
+     * seam says it should -- real vanilla Nether biome comfortably below
+     * the local seam, and the same biome vanilla {@code minecraft:overworld}
+     * would pick comfortably above it, using
+     * {@link #QUART_BLEND_SAFETY_MARGIN_BLOCKS} on both sides (see that
+     * field's Javadoc for why a tighter margin isn't safe here).
      */
     @GameTest(template = "empty", timeoutTicks = 400)
     public static void biomeSelectionTracksLocalSeamHeight(GameTestHelper helper) {
@@ -255,14 +323,14 @@ public final class NetherFloorBiomeGameTests {
             for (int x = 0; x < 256; x += 16) {
                 for (int z = 0; z < 256; z += 16) {
                     double seam = NetherFloorOverworldPreset.seamHeight(ours, x, z);
-                    int below = (int) Math.floor(seam) - 2;
-                    int above = (int) Math.ceil(seam) + 2;
+                    int below = (int) Math.floor(seam) - QUART_BLEND_SAFETY_MARGIN_BLOCKS;
+                    int above = (int) Math.ceil(seam) + QUART_BLEND_SAFETY_MARGIN_BLOCKS;
 
                     Holder<Biome> belowBiome = realBiomeAt(ours, x, below, z);
                     ResourceKey<Biome> belowKey = belowBiome.unwrapKey().orElse(null);
                     if (belowKey == null || !VANILLA_NETHER_BIOMES.contains(belowKey)) {
                         throw new GameTestAssertException(
-                                "(" + x + "," + below + "," + z + "), 2 blocks below local seam " + seam
+                                "(" + x + "," + below + "," + z + "), " + QUART_BLEND_SAFETY_MARGIN_BLOCKS + " blocks below local seam " + seam
                                         + ", resolved to a non-vanilla-Nether biome: " + belowBiome);
                     }
 
@@ -270,7 +338,7 @@ public final class NetherFloorBiomeGameTests {
                     Holder<Biome> vanillaAboveBiome = realBiomeAt(vanilla, x, above, z);
                     if (!aboveBiome.equals(vanillaAboveBiome)) {
                         throw new GameTestAssertException(
-                                "(" + x + "," + above + "," + z + "), 2 blocks above local seam " + seam
+                                "(" + x + "," + above + "," + z + "), " + QUART_BLEND_SAFETY_MARGIN_BLOCKS + " blocks above local seam " + seam
                                         + ", resolved to " + aboveBiome + " but vanilla minecraft:overworld resolves to " + vanillaAboveBiome);
                     }
                     checked++;
