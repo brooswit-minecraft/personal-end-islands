@@ -366,14 +366,21 @@ public final class NetherFloorSpawnsGameTests {
     public static void glowstoneCeilingRangeTracksLocalSeamDeterministically(GameTestHelper helper) {
         ServerLevel level = loadTerrainTestDimension(helper.getLevel());
         int minY = level.getMinBuildHeight();
-        double amplitude = NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS;
-        double raisedThreshold = amplitude * 0.5;
-        double loweredThreshold = -amplitude * 0.5;
+        double raisedThreshold = 3;
+        double loweredThreshold = -3;
         boolean foundRaised = false;
         boolean foundLowered = false;
 
-        for (int x = 0; x < 512 && !(foundRaised && foundLowered); x += 16) {
-            for (int z = 0; z < 512 && !(foundRaised && foundLowered); z += 16) {
+        // MINECRAFT-608 review follow-up: a 32x32-chunk (512-block) sample
+        // found no column at all with |seamHeight| >= 3 on hosted run
+        // 47646753343 -- the real, large-scale vanilla continentalness
+        // density function this seam is built from rarely swings anywhere
+        // near its extremes within a modest area, so a correspondingly
+        // wider (but still cheap -- this only evaluates a density
+        // function, no real chunk generation) search is needed to
+        // reliably find genuinely raised/lowered columns on any seed.
+        for (int x = -2048; x <= 2048 && !(foundRaised && foundLowered); x += 64) {
+            for (int z = -2048; z <= 2048 && !(foundRaised && foundLowered); z += 64) {
                 double seam = NetherFloorOverworldPreset.seamHeight(level, x, z);
                 boolean isRaisedCandidate = !foundRaised && seam >= raisedThreshold;
                 boolean isLoweredCandidate = !foundLowered && seam <= loweredThreshold;
@@ -408,10 +415,10 @@ public final class NetherFloorSpawnsGameTests {
         }
 
         if (!foundRaised) {
-            throw new GameTestAssertException("No column with seamHeight >= " + raisedThreshold + " found in a 32x32-chunk sample");
+            throw new GameTestAssertException("No column with seamHeight >= " + raisedThreshold + " found in a 64x64-chunk (4096-block-span) sample");
         }
         if (!foundLowered) {
-            throw new GameTestAssertException("No column with seamHeight <= " + loweredThreshold + " found in a 32x32-chunk sample");
+            throw new GameTestAssertException("No column with seamHeight <= " + loweredThreshold + " found in a 64x64-chunk (4096-block-span) sample");
         }
 
         helper.succeed();

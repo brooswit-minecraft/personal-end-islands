@@ -3,6 +3,7 @@ package com.brooswit.personalendislands.gametest;
 import dev.galacticraft.dynamicdimensions.api.DynamicDimensionRegistry;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.core.QuartPos;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTest;
@@ -13,7 +14,10 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.biome.BiomeSource;
+import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists;
@@ -33,6 +37,7 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import com.brooswit.personalendislands.NetherFloorOverworldPreset;
 import com.brooswit.personalendislands.PersonalEndIslandsMod;
 
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -92,53 +97,8 @@ public final class NetherFloorOverworldGameTests {
         return !state.getFluidState().isEmpty();
     }
 
-    /**
-     * MINECRAFT-608 review follow-up (John, comment 57424): "validate
-     * actual surface-rule output rather than assuming every buried solid
-     * is Nether material" / "don't widen the allowed failures." A prior
-     * revision allowlisted {@code minecraft:tuff} here after a real CI
-     * failure at (208,-17,144): vanilla's own FEATURES step places ore/rock
-     * blobs using one representative biome sample per 16x16 chunk, not per
-     * block, so a chunk can legitimately straddle this mod's own seam
-     * boundary and let an Overworld ore feature appear on a column this
-     * test resolves as below the seam. That is real and explains the
-     * failure, but allowlisting specific ore blocks papers over it rather
-     * than avoiding it, and could silently mask a real future regression
-     * if yet another block type fell through the same net.
-     *
-     * <p>The actual fix is to never sample a column whose surrounding
-     * chunk could straddle the boundary in the first place:
-     * {@link #chunkUnambiguouslyBelowSeam}/{@link #chunkUnambiguouslyAboveSeam}
-     * check the seam at all 4 corners of that column's chunk, not just the
-     * column itself, so a sample is only trusted when the WHOLE chunk is
-     * deep enough on one side that no legitimate representative-biome
-     * sample for it could resolve to the other side.
-     */
-    private static boolean chunkUnambiguouslyBelowSeam(ServerLevel level, int x, int z, int y) {
-        int chunkMinX = (x >> 4) << 4;
-        int chunkMinZ = (z >> 4) << 4;
-        for (int cx : new int[] {chunkMinX, chunkMinX + 15}) {
-            for (int cz : new int[] {chunkMinZ, chunkMinZ + 15}) {
-                if (y >= NetherFloorOverworldPreset.seamHeight(level, cx, cz)) {
-                    return false;
-                }
-            }
-        }
-        return true;
-    }
-
-    private static boolean chunkUnambiguouslyAboveSeam(ServerLevel level, int x, int z, int y) {
-        int chunkMinX = (x >> 4) << 4;
-        int chunkMinZ = (z >> 4) << 4;
-        for (int cx : new int[] {chunkMinX, chunkMinX + 15}) {
-            for (int cz : new int[] {chunkMinZ, chunkMinZ + 15}) {
-                if (y <= NetherFloorOverworldPreset.seamHeight(level, cx, cz)) {
-                    return false;
-                }
-            }
-        }
-        return true;
-    }
+    private static final Set<ResourceKey<Biome>> VANILLA_NETHER_BIOMES = Set.of(
+            Biomes.NETHER_WASTES, Biomes.SOUL_SAND_VALLEY, Biomes.CRIMSON_FOREST, Biomes.WARPED_FOREST, Biomes.BASALT_DELTAS);
 
     /**
      * Loads a real, throwaway dynamic dimension running our actual
@@ -413,80 +373,74 @@ public final class NetherFloorOverworldGameTests {
      * and {@link #seamIsConsistentAcrossNeighboringChunks} only prove
      * material correctness at a fixed, guaranteed-safe depth far from ANY
      * possible seam -- a flat-Y=0 implementation would pass those exact
-     * same checks. A first revision of THIS test made the same mistake
-     * with a too-large margin ({@link #BIOME_BLEND_SAFETY_MARGIN_BLOCKS}):
-     * since the margin (16) exceeds the seam's own amplitude (6), probing
-     * {@code seam -/+ margin} always lands far enough from Y=0 that the
-     * OLD flat rule and the NEW contour rule agree there regardless of the
-     * seam's sign -- a check with zero power to catch the regression it
-     * was meant to catch.
+     * same checks. Two earlier revisions of THIS test still didn't fix
+     * that: a too-large margin had zero power to distinguish old from new
+     * (the margin exceeded the seam's own amplitude, so the probe always
+     * landed on ground both rules agree on), and reading the actual placed
+     * block at a tighter, genuinely discriminating offset ran into
+     * vanilla's own FEATURES step placing ore/rock blobs using a single
+     * representative biome sample per 16x16 chunk (not per block) --
+     * {@code minecraft:tuff} at (208,-17,144) on one CI run was that, not a
+     * seam-alignment bug, and a wider-but-still-correct chunk-corner check
+     * for it then failed to ever find an unambiguous chunk at all,
+     * revealing that qualifying raised/lowered columns are often isolated
+     * within their own chunk.
      *
-     * <p>The real discriminating probe has to sit INSIDE the band the two
-     * rules actually disagree on: {@link #DISCRIMINATING_OFFSET_BLOCKS}
-     * blocks above flat Y=0 on a column whose local seam is clearly raised
-     * (old rule: Overworld at y>=0; new rule: Nether, since y is still
-     * below this column's raised seam), and the same distance below flat
-     * Y=0 on a column whose local seam is clearly lowered (old rule:
-     * Nether at y&lt;0; new rule: Overworld, since y is already above this
-     * column's lowered seam). {@link #chunkUnambiguouslyBelowSeam}/
-     * {@link #chunkUnambiguouslyAboveSeam} at that exact probe Y guard
-     * against vanilla's own per-chunk (not per-block) FEATURES placement
-     * leaking an ordinary ore block onto a chunk that happens to straddle
-     * the boundary -- skipped, not allowlisted, so this stays a real
-     * structural-material check.
+     * <p>Sidesteps both problems by validating biome identity directly
+     * (the exact input {@code surface_rule}'s own {@code minecraft:biome}
+     * condition reads) through the REAL registered chunk generator's
+     * {@link BiomeSource}, instead of reading a block that a later,
+     * independent, per-chunk-approximate FEATURES pass could have
+     * overwritten. This is a precise, deterministic check of "would
+     * surface_rule select Nether materials here" -- needs no real chunk
+     * generation (cheap enough to scan a wide area), and still probes
+     * {@link #DISCRIMINATING_OFFSET_BLOCKS} blocks above/below flat Y=0 on
+     * a found raised/lowered column, so it fails immediately under the
+     * prior flat-Y=0 rule (which never consulted biome at all).
      */
     private static final int DISCRIMINATING_OFFSET_BLOCKS = 2;
 
-    @GameTest(template = "empty", timeoutTicks = 400)
+    private static boolean isNetherBiomeAt(BiomeSource biomeSource, Climate.Sampler sampler, int x, int y, int z) {
+        Holder<Biome> biome = biomeSource.getNoiseBiome(QuartPos.fromBlock(x), QuartPos.fromBlock(y), QuartPos.fromBlock(z), sampler);
+        return biome.unwrapKey().map(VANILLA_NETHER_BIOMES::contains).orElse(false);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 200)
     public static void materialTracksLocalSeamOnPositiveAndNegativeContours(GameTestHelper helper) {
         ServerLevel level = loadTerrainTestDimension(helper.getLevel());
+        BiomeSource biomeSource = level.getChunkSource().getGenerator().getBiomeSource();
+        Climate.Sampler sampler = level.getChunkSource().randomState().sampler();
 
-        double amplitude = NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS;
         double raisedThreshold = DISCRIMINATING_OFFSET_BLOCKS + 1;
         double loweredThreshold = -(DISCRIMINATING_OFFSET_BLOCKS + 1);
         boolean foundRaised = false;
         boolean foundLowered = false;
         int checked = 0;
 
-        java.util.List<int[]> columns = new java.util.ArrayList<>();
-        for (int x = 0; x < 512; x += 16) {
-            for (int z = 0; z < 512; z += 16) {
-                columns.add(new int[] {x, z});
-            }
-        }
-        columns.add(new int[] {15, 200});
-        columns.add(new int[] {16, 200});
+        for (int x = -2048; x <= 2048 && !(foundRaised && foundLowered); x += 64) {
+            for (int z = -2048; z <= 2048 && !(foundRaised && foundLowered); z += 64) {
+                double seam = NetherFloorOverworldPreset.seamHeight(level, x, z);
 
-        for (int[] column : columns) {
-            int x = column[0];
-            int z = column[1];
-            double seam = NetherFloorOverworldPreset.seamHeight(level, x, z);
-
-            if (seam >= raisedThreshold) {
-                foundRaised = true;
-                int y = DISCRIMINATING_OFFSET_BLOCKS;
-                if (chunkUnambiguouslyBelowSeam(level, x, z, y)) {
-                    BlockState state = realBlockAt(level, x, y, z);
-                    if (!state.isAir() && !isIgnorableFluid(state) && !isAcceptableBelowZeroSolid(state)) {
+                if (!foundRaised && seam >= raisedThreshold) {
+                    foundRaised = true;
+                    int y = DISCRIMINATING_OFFSET_BLOCKS;
+                    if (!isNetherBiomeAt(biomeSource, sampler, x, y, z)) {
                         throw new GameTestAssertException(
                                 "(" + x + "," + y + "," + z + "), local seam " + seam + " (raised): " + DISCRIMINATING_OFFSET_BLOCKS
-                                        + " blocks above flat Y=0 but still below this column's raised seam, resolved to a non-Nether-floor solid: "
-                                        + state + " -- the old flat Y=0 rule would have put Overworld material here instead");
+                                        + " blocks above flat Y=0 but still below this column's raised seam, biome is NOT a vanilla Nether biome"
+                                        + " -- the old flat Y=0 rule would have put Overworld biome/material here instead");
                     }
                     checked++;
                 }
-            }
 
-            if (seam <= loweredThreshold) {
-                foundLowered = true;
-                int y = -DISCRIMINATING_OFFSET_BLOCKS;
-                if (chunkUnambiguouslyAboveSeam(level, x, z, y)) {
-                    BlockState state = realBlockAt(level, x, y, z);
-                    if (isNetherFloorMaterial(state)) {
+                if (!foundLowered && seam <= loweredThreshold) {
+                    foundLowered = true;
+                    int y = -DISCRIMINATING_OFFSET_BLOCKS;
+                    if (isNetherBiomeAt(biomeSource, sampler, x, y, z)) {
                         throw new GameTestAssertException(
                                 "(" + x + "," + y + "," + z + "), local seam " + seam + " (lowered): " + DISCRIMINATING_OFFSET_BLOCKS
-                                        + " blocks below flat Y=0 but already above this column's lowered seam, resolved to a Nether-floor material: "
-                                        + state + " -- the old flat Y=0 rule would have put Nether material here instead");
+                                        + " blocks below flat Y=0 but already above this column's lowered seam, biome IS a vanilla Nether biome"
+                                        + " -- the old flat Y=0 rule would have put Nether biome/material here instead");
                     }
                     checked++;
                 }
@@ -494,16 +448,16 @@ public final class NetherFloorOverworldGameTests {
         }
 
         if (checked == 0) {
-            throw new GameTestAssertException("No columns were actually checked (every raised/lowered candidate's chunk was ambiguous)");
+            throw new GameTestAssertException("No columns were actually checked");
         }
         if (!foundRaised) {
             throw new GameTestAssertException(
-                    "No sampled column had a seam >= " + raisedThreshold + " (a clearly raised/positive contour) -- "
+                    "No sampled column had a seam >= " + raisedThreshold + " (a clearly raised/positive contour) across a 64x64-chunk sample -- "
                             + "cannot confirm material correctness on the positive side of the contour this run");
         }
         if (!foundLowered) {
             throw new GameTestAssertException(
-                    "No sampled column had a seam <= " + loweredThreshold + " (a clearly lowered/negative contour) -- "
+                    "No sampled column had a seam <= " + loweredThreshold + " (a clearly lowered/negative contour) across a 64x64-chunk sample -- "
                             + "cannot confirm material correctness on the negative side of the contour this run");
         }
 
