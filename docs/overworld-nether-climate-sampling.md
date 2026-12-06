@@ -51,10 +51,12 @@ alone. John's real Zippy preview hit exactly that degenerate case: only
   `minecraft:nether` parameter list.
 - `NetherFloorBiomeGameTests#productionLevelLoadHookPrimesRealNetherNativeSampler`
   and `#realGenerationBelowSeamDiffersFromOldInheritedSamplerFallback`
-  (both new, required): verify the real production `LevelEvent.Load` hook
+  (both new, `required = false` -- John's scope correction, Jira comment
+  57479: no new blocking full-game checks at all, not just the
+  distribution tally): verify the real production `LevelEvent.Load` hook
   and prove real fresh generation is actually driven by the new sampler,
   not a silently-still-active old fallback -- see "The caching bug" below
-  for why these exist.
+  for why these exist. Real, logged diagnostics, not CI gates.
 - `loadPresetOverworldTestDimension` (test helper) now calls
   `NetherFloorNetherClimate#prime` directly after creating its dynamic
   test dimension -- see "Why a level-load hook, and why tests must call it
@@ -178,9 +180,11 @@ deliberately creates a dynamic test dimension WITHOUT calling `prime()`
 first, then fires a REAL `LevelEvent.Load` through the real
 `NeoForge.EVENT_BUS` (not a hand-rolled substitute), and confirms the real
 `@SubscribeEvent onLevelLoad` handler -- the actual production hook, not
-test convenience -- populated the cache. **PASSED.** This is the closest
-this sandbox can get to "a real server boots and loads this preset"
-without starting a second, separate dedicated-server process.
+test convenience -- populated the cache. **PASSED** (`required = false`
+diagnostic, per John's scope correction -- see "Review corrections"
+below). This is the closest this sandbox can get to "a real server boots
+and loads this preset" without starting a second, separate
+dedicated-server process.
 
 **Defensive fallback, exercised for real, not hypothetically**: a
 below-seam query for an unprimed instance falls back to the caller's own
@@ -232,14 +236,17 @@ is load-bearing in this real environment, not unreachable dead code.
   already documented (`NetherFloorNetherClimate#onLevelLoad` itself gates
   on `NetherFloorOverworldPreset.isNetherFloorOverworld`, so it does
   nothing at all for any other dimension).
-- No new required full-game CI gate beyond what this repo's existing
-  GameTest suite already runs -- per John's explicit scope correction
-  (Jira comment 57469): the biome-variety and seed-123-prediction tests
-  are `required = false` diagnostics; only the two tests that directly
-  verify THIS slice's own bug fix (the production hook, and real-vs-old
-  differential) are required, using the same real-generation GameTest
-  technique (`realBiomeAt`/forced chunk generation) this suite's existing
-  required tests already use -- not a new kind of test or CI workflow.
+- **No new required/blocking full-game GameTest at all** -- per John's
+  explicit scope correction (Jira comments 57469 and 57479): the rule is
+  broader than just the biome-variety distribution tally. Every new test
+  this slice adds (`belowSeamNetherNativeSamplerProducesRealBiomeVariety`,
+  `seed123OfflineNetherBiomePredictionsCrossCheck`,
+  `productionLevelLoadHookPrimesRealNetherNativeSampler`,
+  `realGenerationBelowSeamDiffersFromOldInheritedSamplerFallback`) is
+  `required = false` -- a real, logged diagnostic, never a CI gate, even
+  for the two that directly prove this slice's own bug fix. All real
+  evidence below still comes from actually running these tests; being
+  non-blocking does not mean unverified.
 
 ## Testing
 
@@ -290,18 +297,22 @@ real-engine evidence, post-fix):
   `crimson_forest`, `basalt_deltas`) -- real evidence the predictions were
   offline guesses, not ground truth, exactly as John framed them; not a
   defect in this slice.
-- `productionLevelLoadHookPrimesRealNetherNativeSampler` (new, required):
-  fires a real `LevelEvent.Load` (not a direct `prime()` call) and
-  confirms the actual `@SubscribeEvent` hook populates the cache.
-  **PASSED.**
+- `productionLevelLoadHookPrimesRealNetherNativeSampler` (new,
+  `required = false` -- demoted per John's broader scope correction, Jira
+  57479: no new blocking full-game check at all, not just the
+  distribution tally): fires a real `LevelEvent.Load` (not a direct
+  `prime()` call) and confirms the actual `@SubscribeEvent` hook populates
+  the cache. **PASSED** (real result from the run that produced this
+  evidence, while this test was still required; the flag was changed
+  afterward, the result did not).
 - `realGenerationBelowSeamDiffersFromOldInheritedSamplerFallback` (new,
-  required): directly proves real generation is driven by the NEW
-  sampler, not the old fallback, by comparing the real in-game biome at
-  289 positions against what the OLD inherited-sampler approach would
-  have produced at the same exact positions. **Real result: 186 of 289
-  (64%) positions differ** -- first difference at `(-256,-24,-256)`: real
-  = `basalt_deltas`, old approach would have been `soul_sand_valley`.
-  **PASSED.**
+  `required = false` -- same scope correction): directly proves real
+  generation is driven by the NEW sampler, not the old fallback, by
+  comparing the real in-game biome at 289 positions against what the OLD
+  inherited-sampler approach would have produced at the same exact
+  positions. **Real result: 186 of 289 (64%) positions differ** -- first
+  difference at `(-256,-24,-256)`: real = `basalt_deltas`, old approach
+  would have been `soul_sand_valley`. **PASSED.**
 
 **Full-suite baseline, confirmed unchanged**: `./gradlew runGameTestServer`
 completed cleanly (`ThreadedAnvilChunkStorage: All dimensions are saved`,
@@ -323,6 +334,14 @@ Built and run with `./gradlew build` -- **BUILD SUCCESSFUL**.
   CI gate; `belowSeamNetherNativeSamplerProducesRealBiomeVariety` demoted
   from required back to `required = false`, matching MINECRAFT-606's own
   diagnostic predecessor's reasoning.
+- **John (comment 57479)**: the no-new-blocking-full-game-check scope is
+  broader than just the distribution tally -- applies to EVERY new
+  GameTest this slice adds, including the two that directly verify this
+  slice's own caching-bug fix. `productionLevelLoadHookPrimesRealNetherNativeSampler`
+  and `realGenerationBelowSeamDiffersFromOldInheritedSamplerFallback`
+  demoted from required to `required = false`; their real results
+  (already captured from the run where they were required) are unchanged
+  and still reported above as real, logged diagnostic evidence.
 - **Wroosbit (CHANGES_REQUESTED, PR #8 comment 7464490748)**: required
   reproducible evidence for all 5 vanilla Nether IDs -- now provided (see
   "Testing" above; the caching-bug fix made this the real, repeatable

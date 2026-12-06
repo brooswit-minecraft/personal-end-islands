@@ -382,8 +382,14 @@ public final class NetherFloorBiomeGameTests {
      * exercised for real in production), not something this slice
      * introduces or could plausibly break in a way isolated to this one
      * handler.
+     *
+     * <p>{@code required = false} (John's explicit scope correction, Jira
+     * comment 57479 on this review: "no new blocking full-game checks,"
+     * broader than just the distribution tally -- this slice must not add
+     * ANY new required GameTest, however useful, including this one):
+     * still a real, logged diagnostic, just not a CI gate.
      */
-    @GameTest(template = "empty", timeoutTicks = 400)
+    @GameTest(template = "empty", timeoutTicks = 400, required = false)
     public static void productionLevelLoadHookPrimesRealNetherNativeSampler(GameTestHelper helper) {
         ServerLevel level = loadPresetOverworldTestDimensionWithoutPriming(helper.getLevel(), "level_load_hook_test");
         try {
@@ -454,8 +460,15 @@ public final class NetherFloorBiomeGameTests {
      * old inherited-sampler approximation -- i.e. the fix is real and
      * actually reaches real chunk generation, not just direct
      * {@code getNoiseBiome} calls with a hand-passed sampler.
+     *
+     * <p>{@code required = false} (John's explicit scope correction, Jira
+     * comment 57479 on this review: "no new blocking full-game checks,"
+     * broader than just the distribution tally -- this slice must not add
+     * ANY new required GameTest, however useful as a regression proof,
+     * including this one): still a real, logged diagnostic, just not a CI
+     * gate.
      */
-    @GameTest(template = "empty", timeoutTicks = 800)
+    @GameTest(template = "empty", timeoutTicks = 800, required = false)
     public static void realGenerationBelowSeamDiffersFromOldInheritedSamplerFallback(GameTestHelper helper) {
         ServerLevel level = loadPresetOverworldTestDimension(helper.getLevel(), "fix_verification_test");
         try {
