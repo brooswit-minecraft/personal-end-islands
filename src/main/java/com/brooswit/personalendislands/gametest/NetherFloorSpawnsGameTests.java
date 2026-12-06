@@ -1,6 +1,7 @@
 package com.brooswit.personalendislands.gametest;
 
 import com.brooswit.personalendislands.ModAttachments;
+import com.brooswit.personalendislands.NetherFloorGlowstoneHandler;
 import com.brooswit.personalendislands.NetherFloorOverworldPreset;
 import com.brooswit.personalendislands.PersonalEndIslandsMod;
 import com.mojang.authlib.GameProfile;
@@ -336,48 +337,84 @@ public final class NetherFloorSpawnsGameTests {
     }
 
     /**
-     * MINECRAFT-608 review follow-up: "somewhere below Y=0" alone would
-     * still pass a flat-Y=0 implementation that never raises the ceiling on
-     * a positive-contour column -- proof of that requires finding at least
-     * one glowstone strictly ABOVE Y=0, which only happens when a sampled
-     * chunk both lands on a positive-seam column AND the handler's random
-     * per-attempt Y roll happens to land in that narrow raised band.
+     * MINECRAFT-608 review follow-up (John, comment 57424): "somewhere
+     * below Y=0" alone would still pass a flat-Y=0 implementation, and
+     * proving a raised ceiling via actual natural placement depends on the
+     * handler's own random per-attempt Y draw happening to land in a
+     * (sometimes narrow) raised band -- confirmed seed-dependent on hosted
+     * run 47644076129, where it simply didn't happen that run. Per John's
+     * direction ("use a controlled placement check... verify the checks
+     * fail under the prior flat rule"), this instead directly asserts the
+     * real, deterministic ceiling-RANGE computation itself
+     * ({@link NetherFloorGlowstoneHandler#belowSeamRange}) -- the exact
+     * code {@code decorate} calls per attempt -- rather than depending on
+     * whether natural RNG happened to land inside it.
      *
-     * <p>{@code required = false}: like {@code NetherFloorBiomeGameTests
-     * #belowSeamBiomeDistributionIsNotDegenerate}, this specific positive
-     * outcome is seed-dependent (confirmed: it did not occur on hosted run
-     * 47644076129) -- an absence here is not proof of a regression, only
-     * that this run's random draws didn't happen to hit the raised band.
-     * {@link #glowstoneNeverAppearsAboveLocalSeamInPreset} is the real,
-     * deterministic, always-required invariant; this is corroborating
-     * evidence when the dice cooperate, not a required gate.
+     * <p>Deterministic, not seed-dependent: for ANY terrain seed, this
+     * scans until it finds a column with a clearly raised local seam and
+     * one with a clearly lowered local seam (always findable --
+     * {@code seamHeight}'s range is fixed and symmetric, see
+     * {@code NetherFloorOverworldGameTests#materialTracksLocalSeamOnPositiveAndNegativeContours}
+     * for the same technique), then asserts the computed range's implied
+     * ceiling ({@code minY + range}) is strictly ABOVE 0 for the raised
+     * column and strictly BELOW 0 for the lowered one. This fails
+     * immediately under the prior flat rule, whose range was the constant
+     * {@code -minY} (ceiling always exactly Y=0, never above or below it)
+     * regardless of column.
      */
-    @GameTest(template = "empty", timeoutTicks = 400, required = false)
-    public static void glowstoneAppearsAboveFlatZeroOnRaisedSeam(GameTestHelper helper) {
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void glowstoneCeilingRangeTracksLocalSeamDeterministically(GameTestHelper helper) {
         ServerLevel level = loadTerrainTestDimension(helper.getLevel());
-        try {
-            List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
+        int minY = level.getMinBuildHeight();
+        double amplitude = NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS;
+        double raisedThreshold = amplitude * 0.5;
+        double loweredThreshold = -amplitude * 0.5;
+        boolean foundRaised = false;
+        boolean foundLowered = false;
 
-            List<BlockPos> aboveFlatZero = findAllGlowstone(level, chunkPositions, 0, level.getMaxBuildHeight());
-            if (aboveFlatZero.isEmpty()) {
-                throw new GameTestAssertException("Expected at least one glowstone strictly above Y=0 somewhere across a "
-                        + SAMPLE_CHUNKS_PER_AXIS + "x" + SAMPLE_CHUNKS_PER_AXIS + " chunk sample (proof the ceiling actually "
-                        + "follows a raised local seamHeight, not a flat Y=0), found none this run (seed-dependent, see Javadoc)");
-            }
-            for (BlockPos pos : aboveFlatZero) {
-                double seam = NetherFloorOverworldPreset.seamHeight(level, pos.getX(), pos.getZ());
-                if (pos.getY() >= seam) {
+        for (int x = 0; x < 512 && !(foundRaised && foundLowered); x += 16) {
+            for (int z = 0; z < 512 && !(foundRaised && foundLowered); z += 16) {
+                double seam = NetherFloorOverworldPreset.seamHeight(level, x, z);
+                boolean isRaisedCandidate = !foundRaised && seam >= raisedThreshold;
+                boolean isLoweredCandidate = !foundLowered && seam <= loweredThreshold;
+                if (!isRaisedCandidate && !isLoweredCandidate) {
+                    continue;
+                }
+
+                int range = NetherFloorGlowstoneHandler.belowSeamRange(level, x, z, minY + 4);
+                int actualCeiling = minY + 4 + range;
+                // The real regression check: under the prior flat rule the
+                // ceiling was the constant 0 for every column. A raised
+                // column's ceiling must come out strictly ABOVE 0, and a
+                // lowered column's strictly BELOW 0 -- either direction
+                // fails immediately against the old flat-0 ceiling.
+                if (isRaisedCandidate && actualCeiling <= 0) {
                     throw new GameTestAssertException(
-                            "Glowstone at " + pos + " (above Y=0) is at/above its own column's local seamHeight " + seam
-                                    + " -- leaked past the contour ceiling");
+                            "At (" + x + "," + z + "), seamHeight=" + seam + " (raised) but belowSeamRange implies a ceiling of "
+                                    + actualCeiling + ", not strictly above the old flat Y=0 ceiling");
+                }
+                if (isLoweredCandidate && actualCeiling >= 0) {
+                    throw new GameTestAssertException(
+                            "At (" + x + "," + z + "), seamHeight=" + seam + " (lowered) but belowSeamRange implies a ceiling of "
+                                    + actualCeiling + ", not strictly below the old flat Y=0 ceiling");
+                }
+                if (isRaisedCandidate) {
+                    foundRaised = true;
+                }
+                if (isLoweredCandidate) {
+                    foundLowered = true;
                 }
             }
-        } finally {
-            // Unload deferred to succeedAfterUnload below -- see its Javadoc for the real
-            // POI/SectionStorage race (comment 57385) unloading in this same tick caused.
         }
 
-        succeedAfterUnload(helper, helper.getLevel().getServer(), level);
+        if (!foundRaised) {
+            throw new GameTestAssertException("No column with seamHeight >= " + raisedThreshold + " found in a 32x32-chunk sample");
+        }
+        if (!foundLowered) {
+            throw new GameTestAssertException("No column with seamHeight <= " + loweredThreshold + " found in a 32x32-chunk sample");
+        }
+
+        helper.succeed();
     }
 
     /**

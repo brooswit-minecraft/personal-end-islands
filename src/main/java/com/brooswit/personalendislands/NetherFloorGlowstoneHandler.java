@@ -110,6 +110,25 @@ public final class NetherFloorGlowstoneHandler {
         }
     }
 
+    /**
+     * MINECRAFT-608: the exclusive Y ceiling a glowstone attempt at this
+     * column may land below -- this column's own local seam, not a fixed
+     * Y=0 (see {@link NetherFloorOverworldPreset#seamHeight}). Returned as
+     * the number of candidate Y values in {@code [minY, seamY)}, i.e. 0 or
+     * negative means no eligible Y at all at this column.
+     *
+     * <p>Public and separated from the per-chunk random attempt loop
+     * specifically so a GameTest can assert this exact computation tracks
+     * a raised/lowered local seam deterministically, without depending on
+     * {@code decorate}'s own per-attempt random draws actually landing in
+     * the (sometimes very narrow) eligible band -- see
+     * {@code NetherFloorSpawnsGameTests#glowstoneCeilingRangeTracksLocalSeamDeterministically}.
+     */
+    public static int belowSeamRange(ServerLevel level, int x, int z, int minY) {
+        int seamY = (int) Math.floor(NetherFloorOverworldPreset.seamHeight(level, x, z));
+        return seamY - minY;
+    }
+
     private static void decorate(ServerLevel level, LevelChunk chunk) {
         ChunkPos chunkPos = chunk.getPos();
         RandomSource random = RandomSource.create();
@@ -118,10 +137,7 @@ public final class NetherFloorGlowstoneHandler {
         for (int i = 0; i < attempts; i++) {
             int x = chunkPos.getMinBlockX() + random.nextInt(16);
             int z = chunkPos.getMinBlockZ() + random.nextInt(16);
-            // MINECRAFT-608: the Nether-floor band's ceiling is this column's own
-            // local seam, not a fixed Y=0 -- see NetherFloorOverworldPreset#seamHeight.
-            int seamY = (int) Math.floor(NetherFloorOverworldPreset.seamHeight(level, x, z));
-            int belowSeamRange = seamY - minY;
+            int belowSeamRange = belowSeamRange(level, x, z, minY);
             if (belowSeamRange <= 0) {
                 continue;
             }
