@@ -66,7 +66,6 @@ public final class NetherFloorRuinHandler {
     private static final int CHUNK_ATTEMPT_CHANCE = 6;
     private static final int ROOM_RADIUS = 2; // 5x5 footprint
     private static final int ROOM_HEIGHT = 4;
-    private static final int MIN_SEARCH_Y = -4;
     private static final int SEARCH_DEPTH = 40;
 
     private static final Map<ServerLevel, Queue<ChunkPos>> PENDING = new ConcurrentHashMap<>();
@@ -124,9 +123,14 @@ public final class NetherFloorRuinHandler {
 
         int centerX = chunkPos.getMinBlockX() + 7;
         int centerZ = chunkPos.getMinBlockZ() + 7;
-        int lowestSearch = Math.max(level.getMinBuildHeight() + ROOM_HEIGHT + 2, MIN_SEARCH_Y - SEARCH_DEPTH);
+        // MINECRAFT-608: search starts just below this column's own local seam
+        // (NetherFloorOverworldPreset#seamHeight), not a fixed Y=-4 -- a flat
+        // start would under/overshoot the actual Nether-floor band wherever the
+        // contour bows away from Y=0.
+        int searchStart = (int) Math.floor(NetherFloorOverworldPreset.seamHeight(level, centerX, centerZ)) - 4;
+        int lowestSearch = Math.max(level.getMinBuildHeight() + ROOM_HEIGHT + 2, searchStart - SEARCH_DEPTH);
 
-        for (int y = MIN_SEARCH_Y; y >= lowestSearch; y--) {
+        for (int y = searchStart; y >= lowestSearch; y--) {
             if (isSuitableFloor(level, centerX, y, centerZ)) {
                 placeRuin(level, new BlockPos(centerX, y, centerZ), random);
                 return;
