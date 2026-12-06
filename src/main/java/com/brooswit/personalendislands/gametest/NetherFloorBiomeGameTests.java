@@ -1,6 +1,7 @@
 package com.brooswit.personalendislands.gametest;
 
 import com.brooswit.personalendislands.NetherFloorBiomeSource;
+import com.brooswit.personalendislands.NetherFloorOverworldPreset;
 import com.brooswit.personalendislands.PersonalEndIslandsMod;
 import dev.galacticraft.dynamicdimensions.api.DynamicDimensionRegistry;
 import net.minecraft.core.BlockPos;
@@ -233,6 +234,56 @@ public final class NetherFloorBiomeGameTests {
         }
 
         succeedAfterUnload(helper, helper.getLevel().getServer(), level);
+    }
+
+    /**
+     * MINECRAFT-608: {@code NetherFloorBiomeSource} must track the same
+     * contoured seam the terrain uses ({@link NetherFloorOverworldPreset#seamHeight})
+     * rather than splitting at a fixed Y=0 line. For several columns with
+     * genuinely different local seam heights, confirms biome selection
+     * flips sides exactly where the local seam says it should: real vanilla
+     * Nether biome a couple of blocks below the local seam, and the same
+     * biome vanilla {@code minecraft:overworld} would pick a couple of
+     * blocks above it.
+     */
+    @GameTest(template = "empty", timeoutTicks = 400)
+    public static void biomeSelectionTracksLocalSeamHeight(GameTestHelper helper) {
+        ServerLevel ours = loadPresetOverworldTestDimension(helper.getLevel(), "seam_alignment_test");
+        ServerLevel vanilla = loadVanillaOverworldTestDimension(helper.getLevel());
+        try {
+            int checked = 0;
+            for (int x = 0; x < 256; x += 16) {
+                for (int z = 0; z < 256; z += 16) {
+                    double seam = NetherFloorOverworldPreset.seamHeight(ours, x, z);
+                    int below = (int) Math.floor(seam) - 2;
+                    int above = (int) Math.ceil(seam) + 2;
+
+                    Holder<Biome> belowBiome = realBiomeAt(ours, x, below, z);
+                    ResourceKey<Biome> belowKey = belowBiome.unwrapKey().orElse(null);
+                    if (belowKey == null || !VANILLA_NETHER_BIOMES.contains(belowKey)) {
+                        throw new GameTestAssertException(
+                                "(" + x + "," + below + "," + z + "), 2 blocks below local seam " + seam
+                                        + ", resolved to a non-vanilla-Nether biome: " + belowBiome);
+                    }
+
+                    Holder<Biome> aboveBiome = realBiomeAt(ours, x, above, z);
+                    Holder<Biome> vanillaAboveBiome = realBiomeAt(vanilla, x, above, z);
+                    if (!aboveBiome.equals(vanillaAboveBiome)) {
+                        throw new GameTestAssertException(
+                                "(" + x + "," + above + "," + z + "), 2 blocks above local seam " + seam
+                                        + ", resolved to " + aboveBiome + " but vanilla minecraft:overworld resolves to " + vanillaAboveBiome);
+                    }
+                    checked++;
+                }
+            }
+            if (checked == 0) {
+                throw new GameTestAssertException("No columns were actually checked");
+            }
+        } finally {
+            // Unload deferred -- see succeedAfterUnload's Javadoc (comment 57385).
+        }
+
+        succeedAfterUnload(helper, helper.getLevel().getServer(), ours, vanilla);
     }
 
     @GameTest(template = "empty", timeoutTicks = 400)

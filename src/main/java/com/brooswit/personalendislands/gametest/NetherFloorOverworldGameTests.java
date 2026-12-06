@@ -30,6 +30,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
+import com.brooswit.personalendislands.NetherFloorOverworldPreset;
 import com.brooswit.personalendislands.PersonalEndIslandsMod;
 
 import java.util.UUID;
@@ -152,10 +153,18 @@ public final class NetherFloorOverworldGameTests {
         // below Y=0 to be a Nether-floor material (never stone/deepslate),
         // and require at least one solid hit per column so this can't pass
         // vacuously on an all-air column.
+        //
+        // MINECRAFT-608: the seam now bows by up to
+        // NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS either side of
+        // Y=0, so Y=-1..-6 is no longer guaranteed Nether-floor on every
+        // column by construction -- only Y <= -(amplitude + 1) is, since
+        // seamHeight can never exceed +amplitude. Start the scan there
+        // instead of Y=-1.
+        int guaranteedBelowSeamY = (int) -(NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS + 1);
         for (int x = 0; x < 80; x += 16) {
             for (int z = -120; z < -40; z += 16) {
                 boolean foundSolid = false;
-                for (int y = -1; y >= -63; y--) {
+                for (int y = guaranteedBelowSeamY; y >= -63; y--) {
                     BlockState state = realBlockAt(level, x, y, z);
                     if (state.isAir() || isIgnorableFluid(state)) {
                         continue;
@@ -167,7 +176,8 @@ public final class NetherFloorOverworldGameTests {
                     }
                 }
                 if (!foundSolid) {
-                    throw new GameTestAssertException("Column (" + x + ",*," + z + ") had no solid block at all between Y=-1 and Y=-63");
+                    throw new GameTestAssertException("Column (" + x + ",*," + z + ") had no solid block at all between Y="
+                            + guaranteedBelowSeamY + " and Y=-63");
                 }
             }
         }
@@ -188,11 +198,14 @@ public final class NetherFloorOverworldGameTests {
         // x=15/x=16 straddles the chunk boundary (chunks are 16 blocks wide).
         // The boundary logic (both surface_rule's y_above and
         // noise_router.final_density's range_choice) keys only off absolute
-        // world Y, never chunk-local coordinates, so neither column should
-        // ever resolve to a vanilla stone/deepslate solid below Y=0 -- air
-        // (real cavern gaps) is expected and fine on either side.
+        // world X/Y/Z, never chunk-local coordinates, so neither column should
+        // ever resolve to a vanilla stone/deepslate solid below its own local
+        // seam -- air (real cavern gaps) is expected and fine on either side.
+        // MINECRAFT-608: same guaranteed-below-seam margin as
+        // belowZeroIsNetherFloorAboveZeroStaysVanilla -- see its comment.
+        int guaranteedBelowSeamY = (int) -(NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS + 1);
         for (int x : new int[] {15, 16}) {
-            for (int y = -1; y >= -63; y--) {
+            for (int y = guaranteedBelowSeamY; y >= -63; y--) {
                 BlockState state = realBlockAt(level, x, y, 200);
                 if (!state.isAir() && !isIgnorableFluid(state) && !isAcceptableBelowZeroSolid(state)) {
                     throw new GameTestAssertException(
@@ -260,20 +273,28 @@ public final class NetherFloorOverworldGameTests {
      * gradient's blend zone where the interpolated value was &gt;= 0.5 --
      * so the shape fix silently didn't apply at the two Y levels closest to
      * the boundary. {@link #belowZeroTerrainShapeDiffersFromVanillaOverworldGeometry}
-     * only sampled Y=-40..-8 and could not have caught this. This test
-     * samples exactly Y=-1 and Y=-2 across many columns against the same
-     * pure-vanilla comparison generator.
+     * only sampled Y=-40..-8 and could not have caught this.
+     *
+     * <p>MINECRAFT-608: the boundary is no longer a fixed Y=0 line, so
+     * "2 blocks below the boundary" is no longer always Y=-2 -- it is
+     * {@code floor(seamHeight(x,z)) - 2} for that column, per
+     * {@link NetherFloorOverworldPreset#seamHeight}. This test samples that
+     * column-relative offset (not a fixed absolute Y) across many columns
+     * against the same pure-vanilla comparison generator, so it still
+     * catches the original regression (nether density not actually
+     * selected right at the boundary) under the new contoured seam.
      */
     @GameTest(template = "empty", timeoutTicks = 400)
     public static void boundaryAdjacentYMinus1AndMinus2UseNetherShape(GameTestHelper helper) {
         ServerLevel ours = loadTerrainTestDimension(helper.getLevel());
         ServerLevel vanilla = loadVanillaOverworldTestDimension(helper.getLevel());
 
-        for (int y : new int[] {-1, -2}) {
+        for (int offsetBelowSeam : new int[] {1, 2}) {
             int sampleCount = 0;
             int differingCount = 0;
             for (int x = 0; x < 128; x += 8) {
                 for (int z = 0; z < 128; z += 8) {
+                    int y = (int) Math.floor(NetherFloorOverworldPreset.seamHeight(ours, x, z)) - offsetBelowSeam;
                     boolean oursSolid = !realBlockAt(ours, x, y, z).isAir();
                     boolean vanillaSolid = !realBlockAt(vanilla, x, y, z).isAir();
                     sampleCount++;
@@ -286,10 +307,51 @@ public final class NetherFloorOverworldGameTests {
             double differingFraction = (double) differingCount / sampleCount;
             if (differingFraction < 0.1) {
                 throw new GameTestAssertException(
-                        "At Y=" + y + ", solid/air matches vanilla minecraft:overworld in " + (sampleCount - differingCount) + "/" + sampleCount
+                        offsetBelowSeam + " block(s) below each column's own local seam, solid/air matches vanilla minecraft:overworld in "
+                                + (sampleCount - differingCount) + "/" + sampleCount
                                 + " sampled columns (only " + Math.round(differingFraction * 100) + "% differ) -- "
-                                + "the Nether-shape density is not actually selected this close to the Y=0 boundary");
+                                + "the Nether-shape density is not actually selected this close to the contoured boundary");
             }
+        }
+
+        helper.succeed();
+    }
+
+    /**
+     * MINECRAFT-608 acceptance evidence: the seam is a smooth, bounded,
+     * seed-deterministic X/Z contour, not a flat line -- per John's
+     * direction, "nearby columns transition at visibly different heights."
+     * {@link NetherFloorOverworldPreset#seamHeight} is the exact density
+     * function {@code nether_floor_overworld.json}'s {@code final_density}
+     * gate uses (see that method's Javadoc), so checking it directly is
+     * checking the real registered terrain's own boundary, not a
+     * reimplementation.
+     */
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void seamHeightIsBoundedAndVariesAcrossNearbyColumns(GameTestHelper helper) {
+        ServerLevel level = loadTerrainTestDimension(helper.getLevel());
+
+        double amplitude = NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS;
+        double min = Double.POSITIVE_INFINITY;
+        double max = Double.NEGATIVE_INFINITY;
+        java.util.Set<Double> distinctHeights = new java.util.HashSet<>();
+        for (int x = 0; x < 256; x += 8) {
+            for (int z = 0; z < 256; z += 8) {
+                double height = NetherFloorOverworldPreset.seamHeight(level, x, z);
+                if (height < -amplitude - 1.0e-6 || height > amplitude + 1.0e-6) {
+                    throw new GameTestAssertException(
+                            "seamHeight(" + x + "," + z + ") = " + height + " exceeds the +/-" + amplitude + " block bound");
+                }
+                min = Math.min(min, height);
+                max = Math.max(max, height);
+                distinctHeights.add(Math.round(height * 100.0) / 100.0);
+            }
+        }
+
+        if (distinctHeights.size() < 8) {
+            throw new GameTestAssertException(
+                    "Only " + distinctHeights.size() + " distinct seam heights found across a 32x32-column grid ("
+                            + "min=" + min + " max=" + max + ") -- the boundary looks flat, not a varying contour");
         }
 
         helper.succeed();
