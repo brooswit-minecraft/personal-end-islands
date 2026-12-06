@@ -32,6 +32,13 @@ runs {
 
     gameTestServer {
         systemProperty 'forge.enabledGameTestNamespaces', project.mod_id
+        // MINECRAFT-609 post-merge follow-up: opt-in gate for this slice's own
+        // expensive/wide-area diagnostic GameTests (see
+        // NetherFloorBiomeGameTests#EXPENSIVE_DIAGNOSTICS_ENABLED's Javadoc).
+        // Off by default -- pass -Ppersonalendislands.enableExpensiveDiagnostics=true
+        // on the command line to opt in for a manual/on-demand run.
+        systemProperty 'personalendislands.enableExpensiveDiagnostics',
+                (findProperty('personalendislands.enableExpensiveDiagnostics') ?: 'false').toString()
     }
 }
 
