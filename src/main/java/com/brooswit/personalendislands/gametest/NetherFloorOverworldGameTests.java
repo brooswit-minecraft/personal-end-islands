@@ -59,6 +59,16 @@ import java.util.UUID;
 @PrefixGameTestTemplate(false)
 public final class NetherFloorOverworldGameTests {
 
+    /**
+     * MINECRAFT-608: {@code surface_rule}'s Nether-vs-Overworld material
+     * split is now gated on biome (review follow-up -- it previously
+     * branched at a flat Y=0, independent of the contour), and real biome
+     * resolution ({@code BiomeManager#getBiome}) blends across a small
+     * quart-cell neighborhood on top of the seam's own +/-6-block amplitude.
+     * Matches {@code NetherFloorBiomeGameTests#QUART_BLEND_SAFETY_MARGIN_BLOCKS}.
+     */
+    private static final int BIOME_BLEND_SAFETY_MARGIN_BLOCKS = 16;
+
     private NetherFloorOverworldGameTests() {
     }
 
@@ -157,10 +167,14 @@ public final class NetherFloorOverworldGameTests {
         // MINECRAFT-608: the seam now bows by up to
         // NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS either side of
         // Y=0, so Y=-1..-6 is no longer guaranteed Nether-floor on every
-        // column by construction -- only Y <= -(amplitude + 1) is, since
-        // seamHeight can never exceed +amplitude. Start the scan there
-        // instead of Y=-1.
-        int guaranteedBelowSeamY = (int) -(NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS + 1);
+        // column by construction. Surface_rule's material choice (this
+        // test's real signal) is now gated on biome (review follow-up:
+        // align surface_rule with the contour instead of a flat Y=0), and
+        // BiomeManager's own quart-cell zoom/blend (see
+        // NetherFloorBiomeGameTests#QUART_BLEND_SAFETY_MARGIN_BLOCKS's
+        // Javadoc) needs a wider safety margin than the raw amplitude alone
+        // -- not just "amplitude + 1".
+        int guaranteedBelowSeamY = (int) -(NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS + BIOME_BLEND_SAFETY_MARGIN_BLOCKS);
         for (int x = 0; x < 80; x += 16) {
             for (int z = -120; z < -40; z += 16) {
                 boolean foundSolid = false;
@@ -203,7 +217,7 @@ public final class NetherFloorOverworldGameTests {
         // seam -- air (real cavern gaps) is expected and fine on either side.
         // MINECRAFT-608: same guaranteed-below-seam margin as
         // belowZeroIsNetherFloorAboveZeroStaysVanilla -- see its comment.
-        int guaranteedBelowSeamY = (int) -(NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS + 1);
+        int guaranteedBelowSeamY = (int) -(NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS + BIOME_BLEND_SAFETY_MARGIN_BLOCKS);
         for (int x : new int[] {15, 16}) {
             for (int y = guaranteedBelowSeamY; y >= -63; y--) {
                 BlockState state = realBlockAt(level, x, y, 200);

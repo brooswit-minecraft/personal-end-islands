@@ -544,18 +544,22 @@ public final class NetherFloorBiomeGameTests {
 
     private static void realGenerationProducesSoulSandWartGlowstoneAndRuinBelowSeamImpl(GameTestHelper helper, ServerLevel level) {
         int minY = level.getMinBuildHeight();
+        // MINECRAFT-608: the Nether-floor band's ceiling is a contour, up to
+        // SEAM_AMPLITUDE_BLOCKS above Y=0 on some columns -- search that whole
+        // guaranteed-possible range, not just up to a flat Y=0.
+        int maxYExclusive = (int) NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS + 1;
 
         List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
 
-        BlockPos soulSandPos = firstBlockPos(level, chunkPositions, minY, 0, Blocks.SOUL_SAND);
-        BlockPos glowstonePos = firstBlockPos(level, chunkPositions, minY, 0, Blocks.GLOWSTONE);
-        BlockPos netherWartPos = firstBlockPos(level, chunkPositions, minY, 0, Blocks.NETHER_WART);
-        BlockPos spawnerPos = firstBlockPos(level, chunkPositions, minY, 0, Blocks.SPAWNER);
+        BlockPos soulSandPos = firstBlockPos(level, chunkPositions, minY, maxYExclusive, Blocks.SOUL_SAND);
+        BlockPos glowstonePos = firstBlockPos(level, chunkPositions, minY, maxYExclusive, Blocks.GLOWSTONE);
+        BlockPos netherWartPos = firstBlockPos(level, chunkPositions, minY, maxYExclusive, Blocks.NETHER_WART);
+        BlockPos spawnerPos = firstBlockPos(level, chunkPositions, minY, maxYExclusive, Blocks.SPAWNER);
         boolean soulSand = soulSandPos != null;
         boolean glowstone = glowstonePos != null;
         boolean netherWart = netherWartPos != null;
         boolean spawner = spawnerPos != null;
-        boolean netherBricks = regionHasBlock(level, chunkPositions, minY, 0, Blocks.NETHER_BRICKS);
+        boolean netherBricks = regionHasBlock(level, chunkPositions, minY, maxYExclusive, Blocks.NETHER_BRICKS);
 
         // Real, reproducible coordinates for a human playtest route: this dynamic test dimension's
         // own level.getSeed() (logged below) plus these exact block positions is a genuinely verified
@@ -599,11 +603,17 @@ public final class NetherFloorBiomeGameTests {
         try {
             List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
 
-            boolean leak = regionHasBlock(level, chunkPositions, 0, level.getMaxBuildHeight(), Blocks.GLOWSTONE)
-                    || regionHasBlock(level, chunkPositions, 0, level.getMaxBuildHeight(), Blocks.SPAWNER)
-                    || regionHasBlock(level, chunkPositions, 0, level.getMaxBuildHeight(), Blocks.NETHER_WART);
+            // MINECRAFT-608: the seam can bow up to SEAM_AMPLITUDE_BLOCKS above
+            // Y=0, so that whole band can legitimately hold Nether-floor
+            // decoration on some columns -- only scanning STRICTLY above the
+            // highest possible seam is a real "never above the seam" check;
+            // scanning from a flat Y=0 would false-positive on the new contour.
+            int guaranteedAboveSeamY = (int) NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS + 1;
+            boolean leak = regionHasBlock(level, chunkPositions, guaranteedAboveSeamY, level.getMaxBuildHeight(), Blocks.GLOWSTONE)
+                    || regionHasBlock(level, chunkPositions, guaranteedAboveSeamY, level.getMaxBuildHeight(), Blocks.SPAWNER)
+                    || regionHasBlock(level, chunkPositions, guaranteedAboveSeamY, level.getMaxBuildHeight(), Blocks.NETHER_WART);
             if (leak) {
-                throw new GameTestAssertException("Found glowstone/spawner/Nether-wart at or above the seam -- this slice must never alter Y>=0 generation");
+                throw new GameTestAssertException("Found glowstone/spawner/Nether-wart above the highest possible seam -- this slice must never alter generation that far above the contour");
             }
         } finally {
             // Unload deferred -- see succeedAfterUnload's Javadoc (comment 57385).
