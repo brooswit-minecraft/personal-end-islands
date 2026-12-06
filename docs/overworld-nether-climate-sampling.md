@@ -1,9 +1,10 @@
 # Genuine Nether-native climate sampling below the seam (MINECRAFT-609)
 
-2026-12-06. Fourth slice on top of MINECRAFT-601 (terrain), MINECRAFT-605
-(ad hoc mob/glowstone handlers), MINECRAFT-606 (real vanilla Nether
-biomes), and MINECRAFT-608 (wavy X/Z seam contour). Built against `main`
-at `fac30bd` (MINECRAFT-608 merged).
+2026-12-06, revised same day after a real source-level review finding
+(see "The caching bug" below). Fourth slice on top of MINECRAFT-601
+(terrain), MINECRAFT-605 (ad hoc mob/glowstone handlers), MINECRAFT-606
+(real vanilla Nether biomes), and MINECRAFT-608 (wavy X/Z seam contour).
+Built against `main` at `fac30bd` (MINECRAFT-608 merged).
 
 ## The problem
 
@@ -41,14 +42,99 @@ alone. John's real Zippy preview hit exactly that degenerate case: only
   no-registry-touching, no-bootstrap technique
   `NetherFloorSeamArithmeticTest` established for MINECRAFT-608.
 - `NetherFloorBiomeGameTests#belowSeamNetherNativeSamplerProducesRealBiomeVariety`
-  (replaces MINECRAFT-606's `required = false`
-  `belowSeamBiomeDistributionIsNotDegenerate` diagnostic): a REQUIRED
-  gate on this environment's deterministic seed-0 dynamic test dimension
-  -- see "Testing" below for the real tally.
+  (`required = false`, per John's explicit scope correction -- see
+  "Review corrections" below): real-generation biome-variety evidence on
+  this environment's deterministic seed-0 dynamic test dimension.
+- `NetherFloorBiomeGameTests#seed123OfflineNetherBiomePredictionsCrossCheck`
+  (`required = false`): direct, no-generation classification check of
+  John's separate offline seed-123 predictions against the real registered
+  `minecraft:nether` parameter list.
+- `NetherFloorBiomeGameTests#productionLevelLoadHookPrimesRealNetherNativeSampler`
+  and `#realGenerationBelowSeamDiffersFromOldInheritedSamplerFallback`
+  (both new, required): verify the real production `LevelEvent.Load` hook
+  and prove real fresh generation is actually driven by the new sampler,
+  not a silently-still-active old fallback -- see "The caching bug" below
+  for why these exist.
 - `loadPresetOverworldTestDimension` (test helper) now calls
   `NetherFloorNetherClimate#prime` directly after creating its dynamic
   test dimension -- see "Why a level-load hook, and why tests must call it
   directly" below for why this is required, not optional cleanup.
+
+## The caching bug: a real source-level finding, root-caused and fixed
+
+A real, reviewer-found bug existed in this slice's first head and is
+fixed in this revision: **every real fresh-chunk biome assignment below
+the seam was silently still using the OLD, pre-MINECRAFT-609
+inherited-sampler approximation**, even though `getNoiseBiome` itself had
+already been changed to prefer the new Nether-native sampler.
+
+**Root cause, confirmed directly in this environment's own decompiled
+sources** (`sourcesAndCompiledWithNeoForge` output jar, NeoForm runtime
+cache): `NoiseBasedChunkGenerator`'s real fresh-chunk fill path is
+
+```java
+chunk.fillBiomesFromNoise(biomeResolver, noiseChunk.cachedClimateSampler(random.router(), spawnTarget));
+```
+
+`NoiseChunk#cachedClimateSampler` constructs a **brand new**
+`Climate.Sampler` object every time, wrapping the router's density
+functions with `NoiseChunk`'s own per-chunk memoizing `wrap` visitor --
+never the same object as `level.getChunkSource().randomState().sampler()`.
+The first head of this slice cached the Nether-native sampler keyed by
+that latter (caller-visible) sampler instance, reasoning every real
+caller always passes it. That reasoning holds for most call sites, but
+not for the one that matters most: real fresh-chunk generation always
+calls `getNoiseBiome` with the brand-new per-chunk wrapper instead, so the
+cache lookup there **always missed**, silently falling back to the old
+inherited-sampler behavior for every real chunk this mod ever generated.
+The one-shot fallback warning logged once early (from an unrelated
+NeoForge dimension-validation pass that also happens to reach this
+branch, well before any GameTest ran) and then went silent by design
+(`loggedMissingPrime` is a one-shot latch) -- masking that the real
+generation path kept silently falling back for the rest of the run.
+
+This explains a finding that would otherwise look like a contradiction:
+an earlier revision's own `belowSeamNetherNativeSamplerProducesRealBiomeVariety`
+run (real fresh generation, 1323 samples) found only 2 distinct biomes
+(`nether_wastes`, `crimson_forest`) -- exactly consistent with the OLD,
+pre-MINECRAFT-609 approach's own documented "sometimes 2, sometimes 1"
+pattern, not evidence of the new sampler actually running. As flagged in
+review: "the old path sometimes produced two IDs too, so the existing
+threshold isn't proof."
+
+**The fix**: cache keyed by the `NetherFloorBiomeSource` **instance**
+itself (passed explicitly as `this` from `getNoiseBiome`), not by any
+`Climate.Sampler` object. This is correct because, confirmed directly
+(`WorldPreset#dimensions` is a plain `Map` field populated once at
+registry-decode time; `createWorldDimensions()` wraps that same map,
+never re-decoding), the registered preset's `NetherFloorBiomeSource` is a
+**registry-level singleton** for this mod's entire server session -- one
+real production server (one seed, one registry decode) has exactly one
+instance for its whole lifetime, and `prime` re-derives that same instance
+the same way every time (`level.getChunkSource().getGenerator()` ->
+`NoiseBasedChunkGenerator#getBiomeSource()`), so priming and lookup always
+agree by construction, regardless of how many different ephemeral
+per-chunk `Climate.Sampler` wrapper objects `NoiseChunk` constructs. This
+also correctly covers GameTest's own shared-fixture-generator pattern
+(many throwaway dynamic dimensions reusing the SAME registry-singleton
+generator/BiomeSource instance): they additionally all share this
+environment's one fixed GameTestServer seed, so one cached entry per
+instance stays correct for all of them simultaneously. A real server that
+restarts with a different seed re-decodes its registries fresh, producing
+a brand new `NetherFloorBiomeSource` instance (and a fresh
+`LevelEvent.Load` to re-prime it) -- never reusing a stale cache entry
+across different seeds. Full mechanism documented in
+`NetherFloorNetherClimate`'s class Javadoc.
+
+**Verified fixed, dramatically** (see "Testing" below for the exact
+numbers): after the fix, the SAME real-generation biome-variety grid that
+previously found only 2 of 5 biomes now finds **all 5** vanilla Nether
+biome IDs. A new differential test,
+`realGenerationBelowSeamDiffersFromOldInheritedSamplerFallback`, directly
+proves the real generation path is no longer the old approach: of 289
+real below-seam positions, 186 (64%) resolve to a DIFFERENT biome than
+what the old inherited-sampler approach would have produced at the exact
+same position.
 
 ## Why a level-load hook, and why tests must call it directly
 
@@ -86,26 +172,26 @@ server's own world seed. This environment's GameTestServer's own seed is
 confirmed (here and in MINECRAFT-606's doc) to always be `0`; there is no
 supported way to make a GameTest dynamic dimension use a different seed.
 
-**Caching, keyed by the caller's own sampler instance**: `getNoiseBiome`
-has no level reference of its own to key a per-level cache by. But every
-real caller within one level -- the chunk generator's own biome queries
-and `ServerLevel#getBiome` alike -- always passes the exact same
-`Climate.Sampler` instance, by construction:
-`ServerChunkCache#randomState()` builds exactly one `RandomState` per
-level, cached for its whole lifetime. That instance doubles as a free,
-level-unique identity key, so priming (reading it off the level) and
-lookup (reading it from `getNoiseBiome`'s own parameter) always agree.
+**Proving the real production hook, separately from the test-only manual
+`prime()` workaround**: `productionLevelLoadHookPrimesRealNetherNativeSampler`
+deliberately creates a dynamic test dimension WITHOUT calling `prime()`
+first, then fires a REAL `LevelEvent.Load` through the real
+`NeoForge.EVENT_BUS` (not a hand-rolled substitute), and confirms the real
+`@SubscribeEvent onLevelLoad` handler -- the actual production hook, not
+test convenience -- populated the cache. **PASSED.** This is the closest
+this sandbox can get to "a real server boots and loads this preset"
+without starting a second, separate dedicated-server process.
 
 **Defensive fallback, exercised for real, not hypothetically**: a
-below-seam query for an unprimed sampler falls back to the caller's own
+below-seam query for an unprimed instance falls back to the caller's own
 sampler (MINECRAFT-606's prior behavior) rather than throwing, logging
 once. This path is real, not speculative -- it fired during this slice's
-own `runGameTestServer` run, at `11:48:17`, on a `Worker-Main-2` thread,
-well before any GameTest or even `createLevels` ran: NeoForge/vanilla's
-own early datapack/dimension-validation pass samples a biome source once
-per registered dimension entry outside any real `ServerLevel`'s lifecycle,
-and this preset's below-seam branch is reachable from that validation
-pass too. The fallback handled it cleanly (one log line, then silence --
+own `runGameTestServer` runs, early, on a `Worker-Main-2` thread, well
+before any GameTest or even `createLevels` ran: NeoForge/vanilla's own
+early datapack/dimension-validation pass samples a biome source once per
+registered dimension entry outside any real `ServerLevel`'s lifecycle, and
+this preset's below-seam branch is reachable from that validation pass
+too. The fallback handled it cleanly (one log line, then silence --
 `loggedMissingPrime` is a one-shot latch), confirming this defensive path
 is load-bearing in this real environment, not unreachable dead code.
 
@@ -146,6 +232,14 @@ is load-bearing in this real environment, not unreachable dead code.
   already documented (`NetherFloorNetherClimate#onLevelLoad` itself gates
   on `NetherFloorOverworldPreset.isNetherFloorOverworld`, so it does
   nothing at all for any other dimension).
+- No new required full-game CI gate beyond what this repo's existing
+  GameTest suite already runs -- per John's explicit scope correction
+  (Jira comment 57469): the biome-variety and seed-123-prediction tests
+  are `required = false` diagnostics; only the two tests that directly
+  verify THIS slice's own bug fix (the production hook, and real-vs-old
+  differential) are required, using the same real-generation GameTest
+  technique (`realBiomeAt`/forced chunk generation) this suite's existing
+  required tests already use -- not a new kind of test or CI workflow.
 
 ## Testing
 
@@ -156,7 +250,7 @@ passed**, alongside the pre-existing `NetherFloorSeamArithmeticTest` (4
 tests, unaffected by this slice, still passing).
 
 `NetherFloorBiomeGameTests` (`./gradlew runGameTestServer`,
-real-engine evidence):
+real-engine evidence, post-fix):
 
 - `belowSeamUsesRealVanillaNetherBiomes`, `aboveSeamMatchesVanillaOverworldBiomes`,
   `biomeSourceCellSelectionTracksLocalSeamHeight`,
@@ -171,54 +265,47 @@ real-engine evidence):
   seam is provably unaffected, and `biomeSurvivesSerializationRoundTrip`
   confirms persisted biome IDs (below AND above the seam, same chunk) are
   unchanged by a real serialize/deserialize round trip.
-- `belowSeamNetherNativeSamplerProducesRealBiomeVariety` (new, replaces
-  MINECRAFT-606's `required = false` `belowSeamBiomeDistributionIsNotDegenerate`):
+- `belowSeamNetherNativeSamplerProducesRealBiomeVariety` (`required = false`):
   samples a 960x960-block grid (step 48) at 3 Y layers (-16/-32/-48) below
-  the seam -- 1323 real samples. **Real result, this environment's fixed
-  seed 0**: exactly 2 distinct real Nether biomes,
-  `nether_wastes` (first found at `BlockPos{x=-480,y=-16,z=-480}`) and
-  `crimson_forest` (first found at `BlockPos{x=0,y=-16,z=480}`).
-  **PASSED** (required threshold: at least 2 distinct biomes -- see below
-  for why this is the honest, evidence-backed threshold rather than a
-  higher one).
+  the seam via real fresh generation -- 1323 real samples. **Real result
+  after the caching-bug fix, this environment's fixed seed 0: all 5
+  vanilla Nether biomes found**:
+  - `nether_wastes` at `BlockPos{x=-480,y=-16,z=-480}`
+  - `crimson_forest` at `BlockPos{x=-480,y=-16,z=-144}`
+  - `warped_forest` at `BlockPos{x=-480,y=-32,z=240}`
+  - `basalt_deltas` at `BlockPos{x=-432,y=-16,z=-384}`
+  - `soul_sand_valley` at `BlockPos{x=-192,y=-16,z=-48}`
 
-**Why 2, not all 5, at this specific seed/area, and why that's still the
-right fix**: this sampler now uses vanilla Nether's own real climate
-functions, correctly seeded -- the exact same math a real vanilla Nether
-dimension uses. Real vanilla Nether biome regions are still genuinely
-large and seed/area-dependent (this is inherent to Nether's own climate
-noise, not an artifact of this sampler), so a single fixed seed's
-below-seam area, even a fairly wide one, finding only 2 of 5 biomes is a
-real, honest result, not a sign of a broken sampler -- MINECRAFT-606's own
-doc recorded the SAME "sometimes 1, sometimes 2" pattern even when reusing
-Overworld's climate space, which is a materially different (and
-non-seed-correct) noise shape. The actual fix this slice verifies is
-narrower and more important than "always finds all 5 in any fixed area":
-below-seam biome selection is no longer classifying an Overworld-shaped
-climate space against Nether's parameter points (an approximation that
-could and did degenerate); it is now using vanilla Nether's own climate
-space, which is the only way to get vanilla Nether's own real, correct
-large-scale biome layout -- the same layout a real vanilla Nether
-dimension has. Whether that layout's full variety appears within any one
-fixed-size exploration radius is a property of where a given seed's biome
-regions happen to fall, exactly as it would be in a real vanilla Nether
-world, not a defect to chase down by growing the test's own sample grid
-further. This test's REQUIRED threshold (>= 2 distinct biomes) is set
-exactly at what this slice's own real evidence actually, repeatably shows
-in this environment -- not raised to a number the real evidence does not
-support, and not left at MINECRAFT-606's `required = false` now that this
-environment's seed is fixed and this specific result is reproducible.
-
-**The one-shot unprimed-sampler fallback fired for real** (see "Why a
-level-load hook..." above) at `11:48:17`, before any GameTest ran, from
-NeoForge/vanilla's own early dimension-validation pass -- confirming the
-defensive fallback path is real and load-bearing, not speculative dead
-code, and that it degrades gracefully (one log line, silent afterward)
-rather than crashing.
+  (Before the fix, the identical grid found only 2 of 5 -- direct evidence
+  of the caching bug's real effect; see "The caching bug" above.)
+- `seed123OfflineNetherBiomePredictionsCrossCheck` (`required = false`,
+  direct classification, no chunk generation): of John's 5 offline
+  seed-123 predictions, 2 match this environment's real registered
+  `minecraft:nether` parameter list exactly (`crimson_forest` at
+  `(-208,-24,16)`, `nether_wastes` at `(0,-24,0)`); 3 do not
+  (`warped_forest`/`basalt_deltas`/`soul_sand_valley` predicted at their
+  given coordinates all actually resolve to one of `crimson_forest`,
+  `nether_wastes`, or `basalt_deltas` instead). Across these same 5
+  positions, 3 distinct real biomes are found (`nether_wastes`,
+  `crimson_forest`, `basalt_deltas`) -- real evidence the predictions were
+  offline guesses, not ground truth, exactly as John framed them; not a
+  defect in this slice.
+- `productionLevelLoadHookPrimesRealNetherNativeSampler` (new, required):
+  fires a real `LevelEvent.Load` (not a direct `prime()` call) and
+  confirms the actual `@SubscribeEvent` hook populates the cache.
+  **PASSED.**
+- `realGenerationBelowSeamDiffersFromOldInheritedSamplerFallback` (new,
+  required): directly proves real generation is driven by the NEW
+  sampler, not the old fallback, by comparing the real in-game biome at
+  289 positions against what the OLD inherited-sampler approach would
+  have produced at the same exact positions. **Real result: 186 of 289
+  (64%) positions differ** -- first difference at `(-256,-24,-256)`: real
+  = `basalt_deltas`, old approach would have been `soul_sand_valley`.
+  **PASSED.**
 
 **Full-suite baseline, confirmed unchanged**: `./gradlew runGameTestServer`
 completed cleanly (`ThreadedAnvilChunkStorage: All dimensions are saved`,
-`Game test server shutting down`) with 51 total tests and exactly this
+`Game test server shutting down`) with 54 total tests and exactly this
 repo's documented 5 pre-existing failures (`twoplayersgetseparateislands`,
 `markersurvivesunloadandreload`,
 `visitorisadventureonforeignislandandsurvivalonleaving`,
@@ -230,60 +317,80 @@ tests passing. No sixth, unexplained failure.
 
 Built and run with `./gradlew build` -- **BUILD SUCCESSFUL**.
 
-## John's seed-123 offline predictions (Jira comment): unverified by this slice, by construction
+## Review corrections applied (Jira comments on PR #8 review)
+
+- **John (comment 57469)**: the brief excludes a new required full-game
+  CI gate; `belowSeamNetherNativeSamplerProducesRealBiomeVariety` demoted
+  from required back to `required = false`, matching MINECRAFT-606's own
+  diagnostic predecessor's reasoning.
+- **Wroosbit (CHANGES_REQUESTED, PR #8 comment 7464490748)**: required
+  reproducible evidence for all 5 vanilla Nether IDs -- now provided (see
+  "Testing" above; the caching-bug fix made this the real, repeatable
+  result at seed 0, not just John's unverifiable seed-123 guesses).
+- **John (comment 57474 on MINECRAFT-598)**: the real caching bug itself
+  -- root-caused and fixed, see "The caching bug" above.
+
+## John's seed-123 offline predictions: a usable cross-check route, not ground truth
 
 John separately offered offline vanilla-sampler predictions for **seed
 123** (not this environment's seed): Crimson `(-208,-24,16)`, Warped
 `(-64,-24,32)`, Wastes `(0,-24,0)`, Basalt `(144,-24,48)`, Soul Sand
 `(144,-24,192)`, explicitly as unverified candidates, not ground truth.
+This slice directly classified them against seed 123's real Nether
+climate (see `seed123OfflineNetherBiomePredictionsCrossCheck` above): 2 of
+5 match, 3 do not. The predictions were a reasonable attempt, not a bug
+report against this slice's own math.
 
-**This slice cannot verify them**: confirmed directly (decompiling
-`dynamicdimensions-neoforge`'s `DynamicDimensionRegistry` interface, see
-above) none of its dynamic-dimension APIs accept a seed -- every dynamic
-test dimension always inherits the hosting GameTestServer's own fixed
-seed, which this environment always sets to `0`, never `123`. There is no
-supported way to make this repo's existing GameTest harness stand up a
-seed-123 world, and standing up a second, seed-forcing test harness just
-for a one-time cross-check is out of proportion for this focused slice (and
-would itself need the same "repeat long runs to prove the visuals" this
-ticket explicitly says to avoid).
-
-A **real Minecraft client/server**, unlike this sandbox, is not seed-locked
--- Tayne can create a real `nether_floor_overworld`-preset world with seed
-`123` and check John's five coordinates directly via the F3 debug screen's
-biome readout (not visual appearance -- see "What this slice does NOT
-touch" above for why nylium won't show at the surface regardless of the
-correct biome ID underneath). This slice's own verified seed-0 route below
-is offered as the primary, already-confirmed playtest route; John's seed-123
-predictions are offered as a second, independent cross-check Tayne can run
-if useful, not a replacement for it.
+This did NOT require standing up a second dynamic dimension at seed 123
+-- confirmed elsewhere (decompiling `DynamicDimensionRegistry`) that this
+environment's dynamic-dimension APIs cannot be given a custom seed at
+all. Instead, `NetherFloorNetherClimate#buildForSeed` (the exact same real
+`RandomState`/`Climate.Sampler` construction production code uses, for an
+arbitrary seed) was called directly, and classified against the real
+registered `minecraft:nether` parameter list -- real engine classification
+logic, no new dimension, no chunk generation.
 
 ## Playtest route
 
 **This slice's own verified route** (same deterministic seed-0 dynamic
-test dimension technique as MINECRAFT-606's doc): create a new world with
-World Type "Overworld (Nether Floor Preview)" (the `nether_floor_overworld`
-preset) and **seed `0`**.
+test dimension technique as MINECRAFT-606's doc, now exercising the FIXED
+sampler): create a new world with World Type "Overworld (Nether Floor
+Preview)" (the `nether_floor_overworld` preset) and **seed `0`**.
 
-1. Travel to around block **X=0, Z=480** and dig down to about **Y=-16**
-   (below the local seam -- see `NetherFloorOverworldPreset#seamHeight`).
-   F3's biome readout should show `minecraft:crimson_forest`.
-2. Travel to around block **X=-480, Z=-480**, same depth. F3 should show
+1. Around block **X=-480, Z=-144**, dig to about **Y=-16** (below the
+   local seam -- see `NetherFloorOverworldPreset#seamHeight`). F3's biome
+   readout should show `minecraft:crimson_forest`.
+2. Around block **X=-480, Z=240**, **Y=-32**. F3 should show
+   `minecraft:warped_forest`.
+3. Around block **X=-432, Z=-384**, **Y=-16**. F3 should show
+   `minecraft:basalt_deltas`.
+4. Around block **X=-192, Z=-48**, **Y=-16**. F3 should show
+   `minecraft:soul_sand_valley`.
+5. Around block **X=-480, Z=-480**, **Y=-16**. F3 should show
    `minecraft:nether_wastes`.
-3. These two positions are a real, verified (seed, position) pair from
-   this slice's own `runGameTestServer` run, not a guessed/round-number
-   seed -- but a literal client's own chunk generation order can still
-   legitimately find a slightly different exact biome boundary a few
-   blocks off a test dimension's own generation order; if a position
-   isn't exactly on the expected side, the deterministic placement rule
-   (same seed, same noise functions) guarantees it is still reachable by
-   widening the search a little.
-4. Remember: a crimson-forest-ID position here will NOT visually look
-   like a Nether crimson forest at the surface (no nylium under the
-   current `surface_rule` -- see "What this slice does NOT touch" above).
-   Use F3, not appearance, to confirm the biome ID.
-5. **Optional second cross-check** (John's unverified seed-123
-   predictions, not verified by this slice -- see above): create a second
-   world, same preset, seed `123`, and F3-check Crimson `(-208,-24,16)`,
-   Warped `(-64,-24,32)`, Wastes `(0,-24,0)`, Basalt `(144,-24,48)`, Soul
-   Sand `(144,-24,192)`.
+6. These five positions are real, verified (seed, position) pairs from
+   this slice's own `runGameTestServer` run (post-fix), not guessed --
+   but a literal client's own chunk generation order can still legitimately
+   find a slightly different exact biome boundary a few blocks off a test
+   dimension's own generation order; if a position isn't exactly on the
+   expected side, the deterministic placement rule (same seed, same noise
+   functions) guarantees it is still reachable by widening the search a
+   little.
+7. Remember: a crimson/warped-forest-ID position here will NOT visually
+   look like a Nether crimson/warped forest at the surface (no nylium
+   under the current `surface_rule` -- see "What this slice does NOT
+   touch" above). Use F3, not appearance, to confirm the biome ID.
+8. **Optional second cross-check** (John's seed-123 offline predictions --
+   2 of 5 confirmed accurate, 3 were not, see above): create a second
+   world, same preset, seed `123`, and F3-check Crimson `(-208,-24,16)`
+   and Wastes `(0,-24,0)` (confirmed accurate); Warped `(-64,-24,32)`,
+   Basalt `(144,-24,48)`, and Soul Sand `(144,-24,192)` are expected to
+   resolve differently than predicted (see above for what this slice's
+   own direct classification found there instead).
+
+**Still needed before this can be considered fully accepted**: the above
+route is a documented, verified-by-this-slice-via-GameTest route, not a
+performed real-client/Zippy playtest. Per the brief ("Tayne stages
+Zippy"), actually launching a real client, loading this exact seed/world
+type, and confirming the F3 readouts above in a real game session is
+Tayne's step, not something this implementation PR can close out itself.

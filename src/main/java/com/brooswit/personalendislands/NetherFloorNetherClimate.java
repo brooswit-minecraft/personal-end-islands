@@ -6,6 +6,7 @@ import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.synth.NormalNoise;
@@ -56,31 +57,65 @@ import java.util.concurrent.ConcurrentHashMap;
  * manually re-posts {@code ChunkEvent.Load}/{@code LevelTickEvent.Post} for
  * exactly this reason).
  *
- * <p><b>Caching, and why the cache is keyed by the caller's own sampler
- * instance:</b> {@code getNoiseBiome} has no level reference to key a
- * per-level cache by. But every real caller within one level -- the chunk
- * generator's own biome queries and {@code ServerLevel#getBiome} alike --
- * is confirmed (by construction: {@link net.minecraft.server.level.ServerChunkCache#randomState()}
- * builds exactly one {@link RandomState} per level, cached for its whole
- * lifetime) to always pass the exact same {@code Climate.Sampler} instance,
- * {@code level.getChunkSource().randomState().sampler()}. That instance
- * therefore doubles as a free, level-unique identity key: priming reads it
- * directly off the level, the biome source reads it from its own method
- * parameter, and both always agree on the same object for the same level.
+ * <p><b>Caching, keyed by the {@link NetherFloorBiomeSource} INSTANCE, not
+ * by any {@code Climate.Sampler} -- a real bug John found and this revision
+ * fixes:</b> an earlier revision of this class cached by the CALLER's own
+ * {@code Climate.Sampler} instance ({@code level.getChunkSource().randomState().sampler()}),
+ * reasoning that every real caller within one level always passes that
+ * exact object. That reasoning is wrong for the one call site that matters
+ * most -- real fresh-chunk generation. Confirmed directly in this
+ * environment's own decompiled sources:
+ * {@code NoiseBasedChunkGenerator#doFill} calls
+ * {@code chunk.fillBiomesFromNoise(biomeResolver, noiseChunk.cachedClimateSampler(random.router(), spawnTarget))} --
+ * {@code NoiseChunk#cachedClimateSampler} constructs a BRAND NEW
+ * {@code Climate.Sampler}, wrapping the router's density functions with
+ * {@code NoiseChunk}'s own per-chunk memoizing {@code wrap} visitor, a
+ * DIFFERENT object every time from {@code randomState.sampler()}. So the
+ * sampler {@link NetherFloorBiomeSource#getNoiseBiome} actually receives
+ * during real fresh generation never matched the one primed against,
+ * silently falling back to the inherited sampler for every real chunk this
+ * mod generates -- the one-shot fallback warning logged once early (from an
+ * unrelated NeoForge dimension-validation pass) and then went silent,
+ * masking that every subsequent real below-seam biome assignment was still
+ * using the old, pre-MINECRAFT-609 approximation.
  *
- * <p>If a below-seam query ever arrives for a sampler this class was never
- * primed for (a real coding error eagerly guarded against here, not an
- * expected production path -- see class Javadoc above for why real play is
- * always primed in time), {@link #nativeOrFallback} falls back to the
- * caller's own sampler, logging once, rather than throwing out of
- * worldgen -- the same degraded-but-not-broken behavior MINECRAFT-606
- * shipped as its baseline.
+ * <p>The fix: cache keyed by the {@code NetherFloorBiomeSource} instance
+ * itself (passed explicitly by {@code getNoiseBiome}, which always has
+ * {@code this}), not by any sampler. This is correct because, confirmed
+ * directly ({@code WorldPreset#dimensions} is a plain {@code Map} field
+ * populated once at registry-decode time; {@code createWorldDimensions()}
+ * wraps that SAME map, never re-decoding), the registered preset's
+ * {@code NetherFloorBiomeSource} is a REGISTRY-LEVEL SINGLETON for this
+ * mod's entire server session -- one real production server (one seed, one
+ * registry decode) has exactly one instance for its whole lifetime, and
+ * {@link #prime} re-derives it the same way every time
+ * ({@code level.getChunkSource().getGenerator()} -&gt;
+ * {@code NoiseBasedChunkGenerator#getBiomeSource()}), so priming and
+ * lookup always agree by construction -- no ephemeral per-chunk sampler
+ * object ever enters the key. This also safely covers GameTest's own
+ * shared-fixture-generator pattern (many throwaway dynamic dimensions
+ * reusing the SAME registry-singleton generator/BiomeSource instance):
+ * since they all additionally share this environment's one fixed
+ * GameTestServer seed, one cached entry per instance stays correct for all
+ * of them simultaneously. A real server that restarts with a different
+ * seed re-decodes its registries fresh, producing a brand new
+ * {@code NetherFloorBiomeSource} instance (and a fresh {@code LevelEvent.Load}
+ * to re-prime it) -- never reusing a stale cache entry across different
+ * seeds.
+ *
+ * <p>If a below-seam query ever arrives for a {@code NetherFloorBiomeSource}
+ * instance this class was never primed for (a real coding error eagerly
+ * guarded against here, not an expected production path -- see class
+ * Javadoc above for why real play is always primed in time),
+ * {@link #nativeOrFallback} falls back to the caller's own sampler, logging
+ * once, rather than throwing out of worldgen -- the same
+ * degraded-but-not-broken behavior MINECRAFT-606 shipped as its baseline.
  */
 public final class NetherFloorNetherClimate {
 
     private static final Logger LOGGER = LogUtils.getLogger();
 
-    private static final Map<Climate.Sampler, Climate.Sampler> NETHER_SAMPLER_BY_CALLER_SAMPLER = new ConcurrentHashMap<>();
+    private static final Map<NetherFloorBiomeSource, Climate.Sampler> NETHER_SAMPLER_BY_BIOME_SOURCE = new ConcurrentHashMap<>();
     private static volatile boolean loggedMissingPrime = false;
 
     private NetherFloorNetherClimate() {
@@ -94,45 +129,75 @@ public final class NetherFloorNetherClimate {
     }
 
     /**
-     * Builds (if not already built) and caches the real vanilla-Nether-native
-     * {@link Climate.Sampler} for {@code level}, keyed by that level's own
-     * caller-visible sampler instance. Idempotent -- safe to call more than
-     * once for the same level (the real production path via
-     * {@link #onLevelLoad} and a GameTest's own direct call cannot
-     * double-build).
+     * The real {@link NetherFloorBiomeSource} instance backing {@code level}'s
+     * generator, or {@code null} if {@code level} is not using this preset at
+     * all (should not happen when called after
+     * {@link NetherFloorOverworldPreset#isNetherFloorOverworld} already
+     * confirmed it, but kept defensive since {@link #prime} is also called
+     * directly by tests without that guard).
      */
-    public static void prime(ServerLevel level) {
-        Climate.Sampler callerSampler = level.getChunkSource().randomState().sampler();
-        NETHER_SAMPLER_BY_CALLER_SAMPLER.computeIfAbsent(callerSampler, ignored -> buildNetherNativeSampler(level));
+    private static NetherFloorBiomeSource biomeSourceOf(ServerLevel level) {
+        return level.getChunkSource().getGenerator() instanceof NoiseBasedChunkGenerator generator
+                        && generator.getBiomeSource() instanceof NetherFloorBiomeSource biomeSource
+                ? biomeSource
+                : null;
     }
 
-    private static Climate.Sampler buildNetherNativeSampler(ServerLevel level) {
-        HolderLookup.Provider registries = level.registryAccess();
+    /**
+     * Builds (if not already built) and caches the real vanilla-Nether-native
+     * {@link Climate.Sampler} for {@code level}'s own {@link NetherFloorBiomeSource}
+     * instance -- see class Javadoc for why this is the correct, stable cache
+     * key (unlike any {@code Climate.Sampler} object) and why it is idempotent
+     * and safe to call more than once for the same level/instance (the real
+     * production path via {@link #onLevelLoad} and a GameTest's own direct
+     * call cannot double-build).
+     */
+    public static void prime(ServerLevel level) {
+        NetherFloorBiomeSource biomeSource = biomeSourceOf(level);
+        if (biomeSource == null) {
+            return;
+        }
+        NETHER_SAMPLER_BY_BIOME_SOURCE.computeIfAbsent(biomeSource, ignored -> buildForSeed(level.registryAccess(), level.getSeed()));
+    }
+
+    /**
+     * Builds a real vanilla-Nether-native {@link Climate.Sampler} for an
+     * arbitrary seed, independent of any {@link ServerLevel}'s own seed --
+     * the same construction {@link #prime} uses for a real level's own
+     * seed, factored out so a GameTest can cross-check an offline
+     * prediction made for a DIFFERENT seed than this environment's fixed
+     * GameTestServer seed, without needing to stand up a whole second
+     * dimension at that seed (confirmed elsewhere that this environment's
+     * dynamic-dimension APIs cannot be given a custom seed at all -- see
+     * {@code NetherFloorBiomeGameTests#seed123OfflineNetherBiomePredictionsCrossCheck}).
+     */
+    public static Climate.Sampler buildForSeed(HolderLookup.Provider registries, long seed) {
         NoiseGeneratorSettings netherSettings =
                 registries.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(NoiseGeneratorSettings.NETHER).value();
         HolderGetter<NormalNoise.NoiseParameters> noises = registries.lookupOrThrow(Registries.NOISE);
-        RandomState netherRandomState = RandomState.create(netherSettings, noises, level.getSeed());
+        RandomState netherRandomState = RandomState.create(netherSettings, noises, seed);
         return netherRandomState.sampler();
     }
 
     /**
-     * {@code null} if {@code callerSampler} was never primed via {@link #prime}
+     * {@code null} if {@code biomeSource} was never primed via {@link #prime}
      * (or the {@link #onLevelLoad} hook) -- the normal "not this preset" case,
      * since this cache is only ever populated for {@code nether_floor_overworld}
-     * levels.
+     * levels' own {@link NetherFloorBiomeSource} instance.
      */
-    private static Climate.Sampler netherNativeSamplerFor(Climate.Sampler callerSampler) {
-        return NETHER_SAMPLER_BY_CALLER_SAMPLER.get(callerSampler);
+    private static Climate.Sampler netherNativeSamplerFor(NetherFloorBiomeSource biomeSource) {
+        return NETHER_SAMPLER_BY_BIOME_SOURCE.get(biomeSource);
     }
 
     /**
      * Pure dispatch decision, deliberately factored out and independent of
-     * any real {@code Climate.Sampler}/{@code ServerLevel} instance so it is
-     * unit-testable with plain stand-in objects and no Minecraft bootstrap
-     * at all (see {@code NetherFloorNetherClimateDispatchTest}): below the
-     * seam, prefer a real Nether-native sampler when one is available;
-     * otherwise (at/above the seam, or below it but genuinely unprimed) use
-     * the caller's own sampler.
+     * any real {@code Climate.Sampler}/{@code ServerLevel}/
+     * {@code NetherFloorBiomeSource} instance so it is unit-testable with
+     * plain stand-in objects and no Minecraft bootstrap at all (see
+     * {@code NetherFloorNetherClimateDispatchTest}): below the seam, prefer
+     * a real Nether-native sampler when one is available; otherwise
+     * (at/above the seam, or below it but genuinely unprimed) use the
+     * caller's own sampler.
      */
     static <T> T choose(boolean belowSeam, T callerSampler, T netherNativeSamplerOrNull) {
         return belowSeam && netherNativeSamplerOrNull != null ? netherNativeSamplerOrNull : callerSampler;
@@ -140,13 +205,15 @@ public final class NetherFloorNetherClimate {
 
     /**
      * What {@link NetherFloorBiomeSource#getNoiseBiome} actually calls: the
-     * real Nether-native sampler for {@code callerSampler}'s level when
-     * {@code belowSeam} and primed, otherwise {@code callerSampler} itself
-     * (unchanged at/above the seam, and a logged, non-fatal fallback if a
-     * below-seam query somehow arrives unprimed).
+     * real Nether-native sampler for {@code biomeSource}'s own registry-singleton
+     * instance when {@code belowSeam} and primed, otherwise {@code callerSampler}
+     * itself (unchanged at/above the seam, and a logged, non-fatal fallback if a
+     * below-seam query somehow arrives unprimed). {@code biomeSource} is always
+     * {@code this} from {@code getNoiseBiome}'s own call site -- see class
+     * Javadoc for why that, not {@code callerSampler}, is the correct cache key.
      */
-    public static Climate.Sampler nativeOrFallback(boolean belowSeam, Climate.Sampler callerSampler) {
-        Climate.Sampler netherNative = belowSeam ? netherNativeSamplerFor(callerSampler) : null;
+    public static Climate.Sampler nativeOrFallback(NetherFloorBiomeSource biomeSource, boolean belowSeam, Climate.Sampler callerSampler) {
+        Climate.Sampler netherNative = belowSeam ? netherNativeSamplerFor(biomeSource) : null;
         if (belowSeam && netherNative == null && !loggedMissingPrime) {
             loggedMissingPrime = true;
             LOGGER.warn(

@@ -118,7 +118,7 @@ public final class NetherFloorBiomeSource extends BiomeSource {
     @Override
     public Holder<Biome> getNoiseBiome(int x, int y, int z, Climate.Sampler sampler) {
         boolean belowSeam = isBelowSeam(sampler, x, y, z);
-        Climate.Sampler samplingSampler = NetherFloorNetherClimate.nativeOrFallback(belowSeam, sampler);
+        Climate.Sampler samplingSampler = NetherFloorNetherClimate.nativeOrFallback(this, belowSeam, sampler);
         Climate.TargetPoint point = samplingSampler.sample(x, y, z);
         Climate.ParameterList<Holder<Biome>> parameters =
                 belowSeam ? netherPreset.value().parameters() : overworldPreset.value().parameters();
