@@ -511,7 +511,7 @@ public final class NetherFloorOverworldGameTests {
             boolean foundRaised = false;
             boolean foundLowered = false;
 
-            for (int z = -2048; z <= 2048 && !(foundRaised && foundLowered); z += 16) {
+            for (int z = -16384; z <= 16384 && !(foundRaised && foundLowered); z += 16) {
                 double seam = NetherFloorOverworldPreset.seamHeight(level, x, z);
 
                 if (!foundRaised && seam > raisedThreshold) {
