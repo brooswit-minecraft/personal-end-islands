@@ -119,7 +119,7 @@ public final class NetherFloorZombificationGameTests {
         ServerLevel preset = loadPresetOverworldTestDimension(helper.getLevel(), "zombification_preset_test");
         ServerLevel vanilla = loadVanillaOverworldTestDimension(helper.getLevel());
         try {
-            if (!NetherFloorOverworldPreset.isActiveBelowZero(preset, -20)) {
+            if (!NetherFloorOverworldPreset.isActiveBelowZero(preset, 0, -20, 0)) {
                 throw new GameTestAssertException("Test setup invalid: Y=-20 is not reported as below the seam in the preset test dimension");
             }
 

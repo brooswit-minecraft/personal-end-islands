@@ -1,6 +1,7 @@
 package com.brooswit.personalendislands.gametest;
 
 import com.brooswit.personalendislands.ModAttachments;
+import com.brooswit.personalendislands.NetherFloorGlowstoneHandler;
 import com.brooswit.personalendislands.NetherFloorOverworldPreset;
 import com.brooswit.personalendislands.PersonalEndIslandsMod;
 import com.mojang.authlib.GameProfile;
@@ -87,17 +88,13 @@ public final class NetherFloorSpawnsGameTests {
         );
     }
 
-    private static ServerLevel loadDynamicTestDimension(ServerLevel overworld, ResourceKey<NoiseGeneratorSettings> settingsKey, String idSuffix) {
+    private static ServerLevel loadDynamicTestDimension(
+            ServerLevel overworld, ResourceKey<NoiseGeneratorSettings> settingsKey, BiomeSource biomeSource, String idSuffix) {
         MinecraftServer server = overworld.getServer();
         RegistryAccess registryAccess = server.registryAccess();
 
         Holder<NoiseGeneratorSettings> settingsHolder =
                 registryAccess.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(settingsKey);
-
-        Holder<MultiNoiseBiomeSourceParameterList> overworldParams = registryAccess
-                .lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
-                .getOrThrow(MultiNoiseBiomeSourceParameterLists.OVERWORLD);
-        BiomeSource biomeSource = MultiNoiseBiomeSource.createFromList(overworldParams.value().parameters());
 
         NoiseBasedChunkGenerator generator = new NoiseBasedChunkGenerator(biomeSource, settingsHolder);
         DimensionType clonedType = cloneDimensionType(overworld.dimensionType());
@@ -111,12 +108,42 @@ public final class NetherFloorSpawnsGameTests {
         return level;
     }
 
+    private static BiomeSource vanillaOverworldBiomeSource(ServerLevel overworld) {
+        RegistryAccess registryAccess = overworld.getServer().registryAccess();
+        Holder<MultiNoiseBiomeSourceParameterList> overworldParams = registryAccess
+                .lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
+                .getOrThrow(MultiNoiseBiomeSourceParameterLists.OVERWORLD);
+        return MultiNoiseBiomeSource.createFromList(overworldParams.value().parameters());
+    }
+
+    /**
+     * MINECRAFT-608: {@code surface_rule}'s Nether-vs-Overworld material
+     * split now keys off {@code minecraft:biome}, so this test dimension
+     * must use the REAL registered {@code nether_floor_overworld} preset's
+     * own {@code minecraft:overworld} biome_source
+     * ({@code NetherFloorBiomeSource}) rather than a hand-built
+     * plain-vanilla-Overworld {@link BiomeSource} -- see
+     * {@code NetherFloorOverworldGameTests#loadTerrainTestDimension}'s
+     * Javadoc for why a vanilla-only biome source silently breaks that
+     * split regardless of Y.
+     */
     private static ServerLevel loadTerrainTestDimension(ServerLevel overworld) {
-        return loadDynamicTestDimension(overworld, NetherFloorOverworldPreset.SETTINGS_KEY, "spawn_test");
+        RegistryAccess registryAccess = overworld.getServer().registryAccess();
+        ResourceKey<net.minecraft.world.level.levelgen.presets.WorldPreset> presetKey = ResourceKey.create(
+                Registries.WORLD_PRESET, ResourceLocation.fromNamespaceAndPath(PersonalEndIslandsMod.MODID, "nether_floor_overworld"));
+        net.minecraft.world.level.levelgen.presets.WorldPreset preset =
+                registryAccess.lookupOrThrow(Registries.WORLD_PRESET).getOrThrow(presetKey).value();
+        net.minecraft.world.level.levelgen.WorldDimensions dims = preset.createWorldDimensions();
+        net.minecraft.world.level.dimension.LevelStem overworldStem = dims.get(net.minecraft.world.level.dimension.LevelStem.OVERWORLD)
+                .orElseThrow(() -> new GameTestAssertException("nether_floor_overworld preset has no minecraft:overworld dimension entry"));
+        if (!(overworldStem.generator() instanceof NoiseBasedChunkGenerator generator)) {
+            throw new GameTestAssertException("nether_floor_overworld's minecraft:overworld entry is not a NoiseBasedChunkGenerator");
+        }
+        return loadDynamicTestDimension(overworld, NetherFloorOverworldPreset.SETTINGS_KEY, generator.getBiomeSource(), "spawn_test");
     }
 
     private static ServerLevel loadVanillaOverworldTestDimension(ServerLevel overworld) {
-        return loadDynamicTestDimension(overworld, NoiseGeneratorSettings.OVERWORLD, "spawn_vanilla_test");
+        return loadDynamicTestDimension(overworld, NoiseGeneratorSettings.OVERWORLD, vanillaOverworldBiomeSource(overworld), "spawn_vanilla_test");
     }
 
     private static List<ResourceLocation> entityTypeIds(List<MobSpawnSettings.SpawnerData> entries) {
@@ -227,6 +254,23 @@ public final class NetherFloorSpawnsGameTests {
         return false;
     }
 
+    /** Every glowstone block found in the sampled chunks, for contour-relative assertions (MINECRAFT-608). */
+    private static List<BlockPos> findAllGlowstone(ServerLevel level, List<ChunkPos> chunkPositions, int minY, int maxYExclusive) {
+        List<BlockPos> found = new ArrayList<>();
+        for (ChunkPos chunkPos : chunkPositions) {
+            for (int x = chunkPos.getMinBlockX(); x <= chunkPos.getMaxBlockX(); x++) {
+                for (int z = chunkPos.getMinBlockZ(); z <= chunkPos.getMaxBlockZ(); z++) {
+                    for (int y = minY; y < maxYExclusive; y++) {
+                        if (level.getBlockState(new BlockPos(x, y, z)).is(Blocks.GLOWSTONE)) {
+                            found.add(new BlockPos(x, y, z));
+                        }
+                    }
+                }
+            }
+        }
+        return found;
+    }
+
     private static final int SAMPLE_CHUNKS_PER_AXIS = 8;
 
     /**
@@ -292,15 +336,120 @@ public final class NetherFloorSpawnsGameTests {
         succeedAfterUnload(helper, helper.getLevel().getServer(), level);
     }
 
+    /**
+     * MINECRAFT-608 review follow-up (John, comment 57424): "somewhere
+     * below Y=0" alone would still pass a flat-Y=0 implementation, and
+     * proving a raised ceiling via actual natural placement depends on the
+     * handler's own random per-attempt Y draw happening to land in a
+     * (sometimes narrow) raised band -- confirmed seed-dependent on hosted
+     * run 47644076129, where it simply didn't happen that run. Per John's
+     * direction ("use a controlled placement check... verify the checks
+     * fail under the prior flat rule"), this instead directly asserts the
+     * real, deterministic ceiling-RANGE computation itself
+     * ({@link NetherFloorGlowstoneHandler#belowSeamRange}) -- the exact
+     * code {@code decorate} calls per attempt -- rather than depending on
+     * whether natural RNG happened to land inside it.
+     *
+     * <p>Deterministic, not seed-dependent: for ANY terrain seed, this
+     * scans until it finds a column with a clearly raised local seam and
+     * one with a clearly lowered local seam (always findable --
+     * {@code seamHeight}'s range is fixed and symmetric, see
+     * {@code NetherFloorOverworldGameTests#materialTracksLocalSeamOnPositiveAndNegativeContours}
+     * for the same technique), then asserts the computed range's implied
+     * ceiling ({@code minY + range}) is strictly ABOVE 0 for the raised
+     * column and strictly BELOW 0 for the lowered one. This fails
+     * immediately under the prior flat rule, whose range was the constant
+     * {@code -minY} (ceiling always exactly Y=0, never above or below it)
+     * regardless of column.
+     */
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void glowstoneCeilingRangeTracksLocalSeamDeterministically(GameTestHelper helper) {
+        ServerLevel level = loadTerrainTestDimension(helper.getLevel());
+        int minY = level.getMinBuildHeight();
+        double raisedThreshold = 3;
+        double loweredThreshold = -3;
+        boolean foundRaised = false;
+        boolean foundLowered = false;
+
+        // MINECRAFT-608 review follow-up: a 32x32-chunk (512-block) sample
+        // found no column at all with |seamHeight| >= 3 on hosted run
+        // 47646753343 -- the real, large-scale vanilla continentalness
+        // density function this seam is built from rarely swings anywhere
+        // near its extremes within a modest area, so a correspondingly
+        // wider (but still cheap -- this only evaluates a density
+        // function, no real chunk generation) search is needed to
+        // reliably find genuinely raised/lowered columns on any seed.
+        for (int x = -2048; x <= 2048 && !(foundRaised && foundLowered); x += 64) {
+            for (int z = -2048; z <= 2048 && !(foundRaised && foundLowered); z += 64) {
+                double seam = NetherFloorOverworldPreset.seamHeight(level, x, z);
+                boolean isRaisedCandidate = !foundRaised && seam >= raisedThreshold;
+                boolean isLoweredCandidate = !foundLowered && seam <= loweredThreshold;
+                if (!isRaisedCandidate && !isLoweredCandidate) {
+                    continue;
+                }
+
+                int range = NetherFloorGlowstoneHandler.belowSeamRange(level, x, z, minY + 4);
+                int actualCeiling = minY + 4 + range;
+                // The real regression check: under the prior flat rule the
+                // ceiling was the constant 0 for every column. A raised
+                // column's ceiling must come out strictly ABOVE 0, and a
+                // lowered column's strictly BELOW 0 -- either direction
+                // fails immediately against the old flat-0 ceiling.
+                if (isRaisedCandidate && actualCeiling <= 0) {
+                    throw new GameTestAssertException(
+                            "At (" + x + "," + z + "), seamHeight=" + seam + " (raised) but belowSeamRange implies a ceiling of "
+                                    + actualCeiling + ", not strictly above the old flat Y=0 ceiling");
+                }
+                if (isLoweredCandidate && actualCeiling >= 0) {
+                    throw new GameTestAssertException(
+                            "At (" + x + "," + z + "), seamHeight=" + seam + " (lowered) but belowSeamRange implies a ceiling of "
+                                    + actualCeiling + ", not strictly below the old flat Y=0 ceiling");
+                }
+                if (isRaisedCandidate) {
+                    foundRaised = true;
+                }
+                if (isLoweredCandidate) {
+                    foundLowered = true;
+                }
+            }
+        }
+
+        if (!foundRaised) {
+            throw new GameTestAssertException("No column with seamHeight >= " + raisedThreshold + " found in a 64x64-chunk (4096-block-span) sample");
+        }
+        if (!foundLowered) {
+            throw new GameTestAssertException("No column with seamHeight <= " + loweredThreshold + " found in a 64x64-chunk (4096-block-span) sample");
+        }
+
+        helper.succeed();
+    }
+
+    /**
+     * MINECRAFT-608 review follow-up (comment 7456561102 #2): "never above
+     * Y=0" alone would also pass the OLD flat-Y=0 implementation, and
+     * wouldn't catch a leak/miss specifically inside the +/-6 contour band.
+     * Checks every actual placed glowstone block against its OWN column's
+     * local {@link NetherFloorOverworldPreset#seamHeight} -- the real,
+     * deterministic, contour-relative invariant -- instead of a shared
+     * flat Y=0 (which the handler no longer even uses).
+     */
     @GameTest(template = "empty", timeoutTicks = 400)
-    public static void glowstoneNeverAppearsAboveZeroInPreset(GameTestHelper helper) {
+    public static void glowstoneNeverAppearsAboveLocalSeamInPreset(GameTestHelper helper) {
         ServerLevel level = loadTerrainTestDimension(helper.getLevel());
         try {
             List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
 
-            for (ChunkPos chunkPos : chunkPositions) {
-                if (chunkHasGlowstone(level, chunkPos, 0, level.getMaxBuildHeight())) {
-                    throw new GameTestAssertException("Found glowstone at/above Y=0 at chunk " + chunkPos + " -- this slice must never alter Y>=0 generation");
+            List<BlockPos> allGlowstone = findAllGlowstone(level, chunkPositions, level.getMinBuildHeight(), level.getMaxBuildHeight());
+            if (allGlowstone.isEmpty()) {
+                throw new GameTestAssertException("Expected natural glowstone somewhere across a "
+                        + SAMPLE_CHUNKS_PER_AXIS + "x" + SAMPLE_CHUNKS_PER_AXIS + " chunk sample in the preset, found none");
+            }
+            for (BlockPos pos : allGlowstone) {
+                double seam = NetherFloorOverworldPreset.seamHeight(level, pos.getX(), pos.getZ());
+                if (pos.getY() >= seam) {
+                    throw new GameTestAssertException(
+                            "Glowstone at " + pos + " is at/above its own column's local seamHeight " + seam
+                                    + " -- this slice must never alter generation above the contour");
                 }
             }
         } finally {

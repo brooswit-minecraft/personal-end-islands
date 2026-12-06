@@ -13,7 +13,8 @@ import net.neoforged.neoforge.event.level.LevelEvent;
 import java.util.List;
 
 /**
- * Below Y=0 in the opt-in {@code nether_floor_overworld} preset ({@link NetherFloorOverworldPreset}),
+ * Below this column's local seam ({@link NetherFloorOverworldPreset#seamHeight}) in the opt-in
+ * {@code nether_floor_overworld} preset ({@link NetherFloorOverworldPreset}),
  * widens the hostile-mob candidate list at a spawn attempt to also include
  * real vanilla {@code minecraft:nether_wastes}'s own registered monster
  * spawns -- read live from the biome registry rather than transcribed, so
@@ -37,7 +38,8 @@ public final class NetherFloorMobSpawnHandler {
         if (!(event.getLevel() instanceof ServerLevel level)) {
             return;
         }
-        if (!NetherFloorOverworldPreset.isActiveBelowZero(level, event.getPos().getY())) {
+        var pos = event.getPos();
+        if (!NetherFloorOverworldPreset.isActiveBelowZero(level, pos.getX(), pos.getY(), pos.getZ())) {
             return;
         }
         for (MobSpawnSettings.SpawnerData data : netherWastesMonsterSpawns(level)) {

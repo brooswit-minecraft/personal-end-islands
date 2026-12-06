@@ -10,7 +10,8 @@ import net.neoforged.neoforge.event.entity.living.LivingConversionEvent;
 
 /**
  * Suppresses piglin/hoglin -&gt; zombified-piglin/zoglin conversion below
- * Y=0 in the opt-in {@code nether_floor_overworld} preset
+ * this column's local seam ({@link NetherFloorOverworldPreset#seamHeight})
+ * in the opt-in {@code nether_floor_overworld} preset
  * ({@link NetherFloorOverworldPreset}).
  *
  * <p>Per John's correction (Jira comment 57372): the earlier assumption
@@ -58,7 +59,8 @@ public final class NetherFloorZombificationHandler {
         if (!isPiglinToZombified && !isHoglinToZoglin) {
             return;
         }
-        if (!(entity.level() instanceof ServerLevel level) || !NetherFloorOverworldPreset.isActiveBelowZero(level, entity.getBlockY())) {
+        if (!(entity.level() instanceof ServerLevel level)
+                || !NetherFloorOverworldPreset.isActiveBelowZero(level, entity.getBlockX(), entity.getBlockY(), entity.getBlockZ())) {
             return;
         }
         event.setCanceled(true);

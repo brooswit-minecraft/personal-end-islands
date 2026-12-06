@@ -18,8 +18,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
- * Natural glowstone clusters below Y=0 in the opt-in
- * {@code nether_floor_overworld} preset ({@link NetherFloorOverworldPreset}),
+ * Natural glowstone clusters below this column's local seam
+ * ({@link NetherFloorOverworldPreset#seamHeight}, MINECRAFT-608) in the
+ * opt-in {@code nether_floor_overworld} preset ({@link NetherFloorOverworldPreset}),
  * placed by directly invoking vanilla's own {@link Feature#GLOWSTONE_BLOB}
  * (the real feature {@code minecraft:nether_wastes} decorates with) instead
  * of reimplementing cluster growth. A datapack biome-feature addition was
@@ -109,20 +110,40 @@ public final class NetherFloorGlowstoneHandler {
         }
     }
 
+    /**
+     * MINECRAFT-608: the exclusive Y ceiling a glowstone attempt at this
+     * column may land below -- this column's own local seam, not a fixed
+     * Y=0 (see {@link NetherFloorOverworldPreset#seamHeight}). Returned as
+     * the number of candidate Y values in {@code [minY, seamY)}, i.e. 0 or
+     * negative means no eligible Y at all at this column.
+     *
+     * <p>Public and separated from the per-chunk random attempt loop
+     * specifically so a GameTest can assert this exact computation tracks
+     * a raised/lowered local seam deterministically, without depending on
+     * {@code decorate}'s own per-attempt random draws actually landing in
+     * the (sometimes very narrow) eligible band -- see
+     * {@code NetherFloorSpawnsGameTests#glowstoneCeilingRangeTracksLocalSeamDeterministically}.
+     */
+    public static int belowSeamRange(ServerLevel level, int x, int z, int minY) {
+        int seamY = (int) Math.floor(NetherFloorOverworldPreset.seamHeight(level, x, z));
+        return seamY - minY;
+    }
+
     private static void decorate(ServerLevel level, LevelChunk chunk) {
         ChunkPos chunkPos = chunk.getPos();
         RandomSource random = RandomSource.create();
         int minY = level.getMinBuildHeight() + MIN_Y_MARGIN;
-        int belowZeroRange = -minY;
-        if (belowZeroRange > 0) {
-            int attempts = random.nextInt(MAX_ATTEMPTS_PER_CHUNK);
-            for (int i = 0; i < attempts; i++) {
-                int x = chunkPos.getMinBlockX() + random.nextInt(16);
-                int y = minY + random.nextInt(belowZeroRange);
-                int z = chunkPos.getMinBlockZ() + random.nextInt(16);
-                BlockPos origin = new BlockPos(x, y, z);
-                Feature.GLOWSTONE_BLOB.place(FeatureConfiguration.NONE, level, level.getChunkSource().getGenerator(), random, origin);
+        int attempts = random.nextInt(MAX_ATTEMPTS_PER_CHUNK);
+        for (int i = 0; i < attempts; i++) {
+            int x = chunkPos.getMinBlockX() + random.nextInt(16);
+            int z = chunkPos.getMinBlockZ() + random.nextInt(16);
+            int belowSeamRange = belowSeamRange(level, x, z, minY);
+            if (belowSeamRange <= 0) {
+                continue;
             }
+            int y = minY + random.nextInt(belowSeamRange);
+            BlockPos origin = new BlockPos(x, y, z);
+            Feature.GLOWSTONE_BLOB.place(FeatureConfiguration.NONE, level, level.getChunkSource().getGenerator(), random, origin);
         }
         chunk.setData(ModAttachments.NETHER_FLOOR_GLOWSTONE_DECORATED, Boolean.TRUE);
         chunk.setUnsaved(true);
