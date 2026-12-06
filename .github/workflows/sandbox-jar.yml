@@ -4,10 +4,14 @@ name: Sandbox jar (compile + package only)
 # produced WITHOUT booting Minecraft/GameTest at all -- runs only
 # `./gradlew jar` (compile + package) and uploads a real downloadable
 # artifact, so a preview build is never blocked on (or confused with) the
-# full-game GameTest run build.yml gates releases on. Manually triggered
-# only; does not run on every push and does not replace or touch
-# build.yml's existing gate.
+# full-game GameTest run build.yml gates releases on. Triggered by a push
+# to this release-candidate branch (GitHub only discovers
+# workflow_dispatch-only workflows once they're on the default branch,
+# which this one is not yet) plus manual dispatch for later use once
+# merged. Does not replace or touch build.yml's existing gate.
 on:
+  push:
+    branches: [minecraft-608-nether-contour]
   workflow_dispatch: {}
 
 permissions:
