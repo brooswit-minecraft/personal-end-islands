@@ -650,6 +650,32 @@ an explicit allowlist of exactly `1` and hard-fails on anything else
 crash codes included) -- combined with, not replacing, the existing
 exact-failure-signature and real-shutdown-line checks.
 
+**Further correction (comment 57391, head `72c5d17` -> new head): the
+outer gradle exit code alone is still not a sufficient signal.** Gradle's
+own CLI exits `1` for *many* distinct failure reasons -- not only the
+expected "5 known GameTest failures" case, but also various abnormal
+child-process crashes/kills -- so checking only the outer exit code can't
+actually distinguish a legitimate 5-failure run from a different bad run
+that happens to also leave Gradle at exit `1`. The real, distinguishing
+signal is the *inner* forked test JVM's own exit value, which Gradle logs
+verbatim (confirmed from a real hosted job, `145913676707`) as:
+
+```
+> Process 'command '/usr/lib/jvm/temurin-21-jdk-amd64/bin/java'' finished with non-zero exit value 5
+```
+
+The Verify step now also greps for that exact line and requires its
+numeric value to equal exactly `5` -- not just any non-zero value, and
+not merely absent -- hard-failing otherwise. `scripts/ci/test-gametest-guard.sh`
+is a fast, no-gradle unit test of just this extraction logic (run as its
+own early CI step, "Test GameTest CI guard logic"): a positive synthetic
+log (exit value `5`) must be accepted, and two negative controls -- the
+same log shape with the exit value swapped to something else, and with
+the line removed entirely -- must both be rejected. This was also
+re-verified directly against the real log artifact from the passing
+hosted run (`47596214703`): `GRADLE_EXIT=1`, child exit value `5`, full
+Verify-step logic passes end to end.
+
 ## Known, intentionally out-of-scope follow-ups
 
 1. A genuine Nether-native second `Climate.Sampler` for the below-seam

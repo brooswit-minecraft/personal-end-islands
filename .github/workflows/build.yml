@@ -17,6 +17,15 @@ jobs:
         with:
           persist-credentials: false
 
+      # Fast, no-gradle unit test of the GameTest CI guard's own
+      # child-JVM-exit-value logic (Jira MINECRAFT-606 comment 57391) --
+      # runs against synthetic log fixtures, including a negative control,
+      # so a regression in the guard's own grep/sed is caught immediately
+      # instead of only surfacing ~10+ minutes later inside the real
+      # GameTest step.
+      - name: Test GameTest CI guard logic
+        run: bash scripts/ci/test-gametest-guard.sh
+
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -179,6 +188,35 @@ jobs:
             exit 1
           fi
 
+          # Comment 57391: the OUTER gradle exit code (checked above) is
+          # necessary but not sufficient on its own -- Gradle itself exits
+          # `1` for MANY distinct failure reasons, including both the
+          # expected "5 known GameTest failures" case AND various abnormal
+          # child-process crashes/kills, so checking only the outer exit
+          # code can't actually distinguish a legitimate 5-failure run from
+          # some other bad run that also happens to make Gradle exit `1`.
+          # The real, distinguishing signal is the INNER forked test JVM's
+          # own exit value, which Gradle logs verbatim (confirmed from a
+          # real hosted job, 145913676707) as:
+          #   > Process 'command '.../bin/java'' finished with non-zero exit value 5
+          # Require that exact line, with exit value exactly `5` (the
+          # documented known-failure count) -- not just any non-zero value,
+          # and not merely absent. See scripts/ci/test-gametest-guard.sh
+          # for a unit test of this exact extraction logic, including
+          # negative controls for a different exit value and a missing line.
+          CHILD_EXIT_LINE=$(grep -E "Process '.*' finished with non-zero exit value [0-9]+" gametest-output.log | tail -1)
+          if [ -z "$CHILD_EXIT_LINE" ]; then
+            echo "Could not find the inner GameTest JVM's own 'finished with non-zero exit value N' line in the log --"
+            echo "cannot confirm the child process itself exited with the expected known-failure-count value."
+            exit 1
+          fi
+          CHILD_EXIT_VALUE=$(echo "$CHILD_EXIT_LINE" | sed -E 's/.*exit value ([0-9]+).*/\1/')
+          if [ "$CHILD_EXIT_VALUE" != "5" ]; then
+            echo "Inner GameTest JVM exited with value '$CHILD_EXIT_VALUE', not the expected '5' (exactly 5 known failures)."
+            echo "Line: $CHILD_EXIT_LINE"
+            exit 1
+          fi
+
           EXPECTED=$(printf '%s\n' \
             fountainentryredirectsbutunrelatedtransferdoesnot \
             markersurvivesunloadandreload \
@@ -221,7 +259,7 @@ jobs:
 
           echo "Failed-test set matches the known FakePlayer limitation exactly, each with the exact known null-channel signature -- no new or unexpected failures:"
           echo "$ACTUAL"
-          echo "Shutdown completed cleanly (All dimensions are saved) and the fixture was not killed by timeout (gradle_exit=$GRADLE_EXIT)."
+          echo "Shutdown completed cleanly (All dimensions are saved), outer gradle_exit=$GRADLE_EXIT (expected 1), and the inner GameTest JVM itself exited with value $CHILD_EXIT_VALUE (expected 5)."
 
       - name: Compute jar checksum
         run: |
