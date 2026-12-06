@@ -253,6 +253,23 @@ public final class NetherFloorSpawnsGameTests {
         return false;
     }
 
+    /** Every glowstone block found in the sampled chunks, for contour-relative assertions (MINECRAFT-608). */
+    private static List<BlockPos> findAllGlowstone(ServerLevel level, List<ChunkPos> chunkPositions, int minY, int maxYExclusive) {
+        List<BlockPos> found = new ArrayList<>();
+        for (ChunkPos chunkPos : chunkPositions) {
+            for (int x = chunkPos.getMinBlockX(); x <= chunkPos.getMaxBlockX(); x++) {
+                for (int z = chunkPos.getMinBlockZ(); z <= chunkPos.getMaxBlockZ(); z++) {
+                    for (int y = minY; y < maxYExclusive; y++) {
+                        if (level.getBlockState(new BlockPos(x, y, z)).is(Blocks.GLOWSTONE)) {
+                            found.add(new BlockPos(x, y, z));
+                        }
+                    }
+                }
+            }
+        }
+        return found;
+    }
+
     private static final int SAMPLE_CHUNKS_PER_AXIS = 8;
 
     /**
@@ -310,6 +327,27 @@ public final class NetherFloorSpawnsGameTests {
                 throw new GameTestAssertException("Expected natural glowstone below Y=0 somewhere across a "
                         + SAMPLE_CHUNKS_PER_AXIS + "x" + SAMPLE_CHUNKS_PER_AXIS + " chunk sample in the preset, found none");
             }
+
+            // MINECRAFT-608 review follow-up: "somewhere below Y=0" alone would
+            // still pass a flat-Y=0 implementation that never raises the ceiling
+            // on a positive-contour column. Require at least one glowstone found
+            // strictly ABOVE Y=0 -- only possible if NetherFloorGlowstoneHandler
+            // actually samples up to this column's own (raised) seamHeight, not a
+            // flat 0.
+            List<BlockPos> aboveFlatZero = findAllGlowstone(level, chunkPositions, 0, level.getMaxBuildHeight());
+            if (aboveFlatZero.isEmpty()) {
+                throw new GameTestAssertException("Expected at least one glowstone strictly above Y=0 somewhere across a "
+                        + SAMPLE_CHUNKS_PER_AXIS + "x" + SAMPLE_CHUNKS_PER_AXIS + " chunk sample (proof the ceiling actually "
+                        + "follows a raised local seamHeight, not a flat Y=0), found none");
+            }
+            for (BlockPos pos : aboveFlatZero) {
+                double seam = NetherFloorOverworldPreset.seamHeight(level, pos.getX(), pos.getZ());
+                if (pos.getY() >= seam) {
+                    throw new GameTestAssertException(
+                            "Glowstone at " + pos + " (above Y=0) is at/above its own column's local seamHeight " + seam
+                                    + " -- leaked past the contour ceiling");
+                }
+            }
         } finally {
             // Unload deferred to succeedAfterUnload below -- see its Javadoc for the real
             // POI/SectionStorage race (comment 57385) unloading in this same tick caused.
@@ -318,15 +356,32 @@ public final class NetherFloorSpawnsGameTests {
         succeedAfterUnload(helper, helper.getLevel().getServer(), level);
     }
 
+    /**
+     * MINECRAFT-608 review follow-up (comment 7456561102 #2): "never above
+     * Y=0" alone would also pass the OLD flat-Y=0 implementation, and
+     * wouldn't catch a leak/miss specifically inside the +/-6 contour band.
+     * Checks every actual placed glowstone block against its OWN column's
+     * local {@link NetherFloorOverworldPreset#seamHeight} -- the real,
+     * deterministic, contour-relative invariant -- instead of a shared
+     * flat Y=0 (which the handler no longer even uses).
+     */
     @GameTest(template = "empty", timeoutTicks = 400)
-    public static void glowstoneNeverAppearsAboveZeroInPreset(GameTestHelper helper) {
+    public static void glowstoneNeverAppearsAboveLocalSeamInPreset(GameTestHelper helper) {
         ServerLevel level = loadTerrainTestDimension(helper.getLevel());
         try {
             List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
 
-            for (ChunkPos chunkPos : chunkPositions) {
-                if (chunkHasGlowstone(level, chunkPos, 0, level.getMaxBuildHeight())) {
-                    throw new GameTestAssertException("Found glowstone at/above Y=0 at chunk " + chunkPos + " -- this slice must never alter Y>=0 generation");
+            List<BlockPos> allGlowstone = findAllGlowstone(level, chunkPositions, level.getMinBuildHeight(), level.getMaxBuildHeight());
+            if (allGlowstone.isEmpty()) {
+                throw new GameTestAssertException("Expected natural glowstone somewhere across a "
+                        + SAMPLE_CHUNKS_PER_AXIS + "x" + SAMPLE_CHUNKS_PER_AXIS + " chunk sample in the preset, found none");
+            }
+            for (BlockPos pos : allGlowstone) {
+                double seam = NetherFloorOverworldPreset.seamHeight(level, pos.getX(), pos.getZ());
+                if (pos.getY() >= seam) {
+                    throw new GameTestAssertException(
+                            "Glowstone at " + pos + " is at/above its own column's local seamHeight " + seam
+                                    + " -- this slice must never alter generation above the contour");
                 }
             }
         } finally {

@@ -360,6 +360,86 @@ public final class NetherFloorOverworldGameTests {
     }
 
     /**
+     * MINECRAFT-608 review follow-up (comments 7456561102 #1 / 7456561015):
+     * {@link #belowZeroIsNetherFloorAboveZeroStaysVanilla} and
+     * {@link #seamIsConsistentAcrossNeighboringChunks} only prove material
+     * correctness at a fixed, guaranteed-safe depth far from ANY possible
+     * seam -- a flat-Y=0 implementation would pass those exact same checks.
+     * This test instead checks material relative to each sampled column's
+     * OWN local {@link NetherFloorOverworldPreset#seamHeight}, on columns
+     * actually found with a clearly positive (raised) and a clearly
+     * negative (lowered) seam, plus the x=15/16 chunk-boundary pair,
+     * using {@link #BIOME_BLEND_SAFETY_MARGIN_BLOCKS} on both sides (same
+     * margin {@code NetherFloorBiomeGameTests} needs for the same reason --
+     * surface_rule's material split now reads real, blended biome).
+     */
+    @GameTest(template = "empty", timeoutTicks = 400)
+    public static void materialTracksLocalSeamOnPositiveAndNegativeContours(GameTestHelper helper) {
+        ServerLevel level = loadTerrainTestDimension(helper.getLevel());
+
+        double amplitude = NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS;
+        double raisedThreshold = amplitude * 0.5;
+        double loweredThreshold = -amplitude * 0.5;
+        boolean foundRaised = false;
+        boolean foundLowered = false;
+        int checked = 0;
+
+        java.util.List<int[]> columns = new java.util.ArrayList<>();
+        for (int x = 0; x < 256; x += 16) {
+            for (int z = 0; z < 256; z += 16) {
+                columns.add(new int[] {x, z});
+            }
+        }
+        columns.add(new int[] {15, 200});
+        columns.add(new int[] {16, 200});
+
+        for (int[] column : columns) {
+            int x = column[0];
+            int z = column[1];
+            double seam = NetherFloorOverworldPreset.seamHeight(level, x, z);
+            if (seam >= raisedThreshold) {
+                foundRaised = true;
+            }
+            if (seam <= loweredThreshold) {
+                foundLowered = true;
+            }
+
+            int belowY = (int) Math.floor(seam) - BIOME_BLEND_SAFETY_MARGIN_BLOCKS;
+            BlockState belowState = realBlockAt(level, x, belowY, z);
+            if (!belowState.isAir() && !isIgnorableFluid(belowState) && !isAcceptableBelowZeroSolid(belowState)) {
+                throw new GameTestAssertException(
+                        "(" + x + "," + belowY + "," + z + "), " + BIOME_BLEND_SAFETY_MARGIN_BLOCKS + " blocks below local seam " + seam
+                                + ", resolved to a non-Nether-floor solid: " + belowState);
+            }
+
+            int aboveY = (int) Math.ceil(seam) + BIOME_BLEND_SAFETY_MARGIN_BLOCKS;
+            BlockState aboveState = realBlockAt(level, x, aboveY, z);
+            if (isNetherFloorMaterial(aboveState)) {
+                throw new GameTestAssertException(
+                        "(" + x + "," + aboveY + "," + z + "), " + BIOME_BLEND_SAFETY_MARGIN_BLOCKS + " blocks above local seam " + seam
+                                + ", resolved to a Nether-floor material: " + aboveState);
+            }
+            checked++;
+        }
+
+        if (checked == 0) {
+            throw new GameTestAssertException("No columns were actually checked");
+        }
+        if (!foundRaised) {
+            throw new GameTestAssertException(
+                    "No sampled column had a seam >= " + raisedThreshold + " (a clearly raised/positive contour) -- "
+                            + "cannot confirm material correctness on the positive side of the contour this run");
+        }
+        if (!foundLowered) {
+            throw new GameTestAssertException(
+                    "No sampled column had a seam <= " + loweredThreshold + " (a clearly lowered/negative contour) -- "
+                            + "cannot confirm material correctness on the negative side of the contour this run");
+        }
+
+        helper.succeed();
+    }
+
+    /**
      * MINECRAFT-608 acceptance evidence: the seam is a smooth, bounded,
      * seed-deterministic X/Z contour, not a flat line -- per John's
      * direction, "nearby columns transition at visibly different heights."

@@ -524,6 +524,24 @@ public final class NetherFloorBiomeGameTests {
         return null;
     }
 
+    /** Like {@link #firstBlockPos}, but collects every match (MINECRAFT-608: per-position contour-relative assertions). */
+    private static List<BlockPos> allBlockPositions(ServerLevel level, List<ChunkPos> chunkPositions, int minY, int maxYExclusive, net.minecraft.world.level.block.Block block) {
+        List<BlockPos> found = new ArrayList<>();
+        for (ChunkPos chunkPos : chunkPositions) {
+            for (int x = chunkPos.getMinBlockX(); x <= chunkPos.getMaxBlockX(); x++) {
+                for (int z = chunkPos.getMinBlockZ(); z <= chunkPos.getMaxBlockZ(); z++) {
+                    for (int y = minY; y < maxYExclusive; y++) {
+                        BlockPos pos = new BlockPos(x, y, z);
+                        if (level.getBlockState(pos).is(block)) {
+                            found.add(pos);
+                        }
+                    }
+                }
+            }
+        }
+        return found;
+    }
+
     /**
      * Real-generation evidence for soul sand, natural glowstone, the
      * harvestable Nether wart patch, and the Nether-brick ruin's spawner --
@@ -603,17 +621,24 @@ public final class NetherFloorBiomeGameTests {
         try {
             List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
 
-            // MINECRAFT-608: the seam can bow up to SEAM_AMPLITUDE_BLOCKS above
-            // Y=0, so that whole band can legitimately hold Nether-floor
-            // decoration on some columns -- only scanning STRICTLY above the
-            // highest possible seam is a real "never above the seam" check;
-            // scanning from a flat Y=0 would false-positive on the new contour.
-            int guaranteedAboveSeamY = (int) NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS + 1;
-            boolean leak = regionHasBlock(level, chunkPositions, guaranteedAboveSeamY, level.getMaxBuildHeight(), Blocks.GLOWSTONE)
-                    || regionHasBlock(level, chunkPositions, guaranteedAboveSeamY, level.getMaxBuildHeight(), Blocks.SPAWNER)
-                    || regionHasBlock(level, chunkPositions, guaranteedAboveSeamY, level.getMaxBuildHeight(), Blocks.NETHER_WART);
-            if (leak) {
-                throw new GameTestAssertException("Found glowstone/spawner/Nether-wart above the highest possible seam -- this slice must never alter generation that far above the contour");
+            // MINECRAFT-608 review follow-up (comment 7456561102 #2): scanning
+            // only above the global maximum possible seam (amplitude + 1) is
+            // a real check, but a weaker one than this slice's own seamHeight
+            // invariant -- it would not catch a leak/miss specifically INSIDE
+            // the +/-6 contour band (e.g. decoration still keyed off a flat
+            // Y=0 somewhere in that band). Check every actual found block
+            // directly against its own column's local seamHeight instead.
+            List<BlockPos> toCheck = new ArrayList<>();
+            toCheck.addAll(allBlockPositions(level, chunkPositions, level.getMinBuildHeight(), level.getMaxBuildHeight(), Blocks.GLOWSTONE));
+            toCheck.addAll(allBlockPositions(level, chunkPositions, level.getMinBuildHeight(), level.getMaxBuildHeight(), Blocks.SPAWNER));
+            toCheck.addAll(allBlockPositions(level, chunkPositions, level.getMinBuildHeight(), level.getMaxBuildHeight(), Blocks.NETHER_WART));
+            for (BlockPos pos : toCheck) {
+                double seam = NetherFloorOverworldPreset.seamHeight(level, pos.getX(), pos.getZ());
+                if (pos.getY() >= seam) {
+                    throw new GameTestAssertException(
+                            "Found glowstone/spawner/Nether-wart at " + pos + ", at/above its own column's local seamHeight " + seam
+                                    + " -- this slice must never alter generation above the contour");
+                }
             }
         } finally {
             // Unload deferred -- see succeedAfterUnload's Javadoc (comment 57385).
