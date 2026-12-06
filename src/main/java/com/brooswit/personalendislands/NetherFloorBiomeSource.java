@@ -31,22 +31,24 @@ import java.util.stream.Stream;
  * {@code preset} field, so this is ordinary, supported vanilla
  * datapack/registry machinery, not a private copy of vanilla's biome data.
  *
- * <p><b>Climate sampling below the seam (per John's MINECRAFT-606 comment
- * 57364):</b> this class deliberately does <em>not</em> build a second,
- * Nether-native {@code RandomState}/{@code Climate.Sampler} for the Y&lt;0
- * branch. It reuses the single {@link Climate.Sampler} the caller passes in
- * -- which, for this preset, is still built from
- * {@code nether_floor_overworld.json}'s own {@code noise_router}, i.e. the
- * climate density functions are inherited from vanilla Overworld's
- * {@code temperature}/{@code vegetation}/{@code continents}/{@code erosion}
- * unchanged (only {@code final_density} and {@code surface_rule} are
- * overridden by this mod) -- and simply classifies the resulting climate
- * point against vanilla Nether's real parameter points instead of
- * Overworld's. This is the "first, simplest thing to try" John asked for.
- * {@code docs/overworld-nether-floor-biomes.md} records the GameTest
- * evidence of what distribution this actually produces and whether it was
- * judged good enough, or flagged as a follow-up for a genuine
- * Nether-native second sampler.
+ * <p><b>Climate sampling below the seam -- MINECRAFT-609, superseding
+ * MINECRAFT-606's "first, simplest thing" (John's original comment
+ * 57364):</b> below the seam, this class now classifies against a real,
+ * seed-correct, vanilla-Nether-native {@link Climate.Sampler}
+ * ({@link NetherFloorNetherClimate#nativeOrFallback}) built from vanilla's
+ * own {@code minecraft:nether} {@code NoiseGeneratorSettings} and the real
+ * world seed, instead of reusing the caller's Overworld-inherited sampler
+ * against Nether's parameter points. MINECRAFT-606 originally shipped the
+ * latter, simpler approach as a deliberate first attempt; it was
+ * empirically shown (see {@code docs/overworld-nether-floor-biomes.md}'s
+ * "Climate sampling below the seam" section) to produce real but
+ * seed/area-dependent biome variety, sometimes degenerating to
+ * {@code nether_wastes} alone -- exactly the symptom John reported from a
+ * real Zippy preview, which is what this slice fixes. At/above the seam,
+ * sampling is completely unchanged: the caller's own inherited sampler
+ * against {@code overworldPreset}, same as before.
+ * {@code docs/overworld-nether-floor-nether-climate.md} records this
+ * slice's own real evidence.
  *
  * <p><b>MINECRAFT-608 -- tracking the contoured seam, not a flat Y=0
  * line:</b> height-aware selection now switches at this column's local
@@ -115,9 +117,11 @@ public final class NetherFloorBiomeSource extends BiomeSource {
 
     @Override
     public Holder<Biome> getNoiseBiome(int x, int y, int z, Climate.Sampler sampler) {
-        Climate.TargetPoint point = sampler.sample(x, y, z);
+        boolean belowSeam = isBelowSeam(sampler, x, y, z);
+        Climate.Sampler samplingSampler = NetherFloorNetherClimate.nativeOrFallback(belowSeam, sampler);
+        Climate.TargetPoint point = samplingSampler.sample(x, y, z);
         Climate.ParameterList<Holder<Biome>> parameters =
-                isBelowSeam(sampler, x, y, z) ? netherPreset.value().parameters() : overworldPreset.value().parameters();
+                belowSeam ? netherPreset.value().parameters() : overworldPreset.value().parameters();
         return parameters.findValue(point);
     }
 }

@@ -18,5 +18,6 @@ public class PersonalEndIslandsMod {
         NeoForge.EVENT_BUS.register(NetherFloorGlowstoneHandler.class);
         NeoForge.EVENT_BUS.register(NetherFloorRuinHandler.class);
         NeoForge.EVENT_BUS.register(NetherFloorZombificationHandler.class);
+        NeoForge.EVENT_BUS.register(NetherFloorNetherClimate.class);
     }
 }

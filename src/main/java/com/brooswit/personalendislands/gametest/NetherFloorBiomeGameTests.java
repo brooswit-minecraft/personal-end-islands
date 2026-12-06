@@ -1,6 +1,7 @@
 package com.brooswit.personalendislands.gametest;
 
 import com.brooswit.personalendislands.NetherFloorBiomeSource;
+import com.brooswit.personalendislands.NetherFloorNetherClimate;
 import com.brooswit.personalendislands.NetherFloorOverworldPreset;
 import com.brooswit.personalendislands.PersonalEndIslandsMod;
 import dev.galacticraft.dynamicdimensions.api.DynamicDimensionRegistry;
@@ -133,7 +134,14 @@ public final class NetherFloorBiomeGameTests {
                     "nether_floor_overworld's minecraft:overworld entry is not using NetherFloorBiomeSource -- got "
                             + overworldStem.generator());
         }
-        return loadDynamicDimension(overworld, overworldStem.generator(), idSuffix);
+        ServerLevel level = loadDynamicDimension(overworld, overworldStem.generator(), idSuffix);
+        // MINECRAFT-609: DynamicDimensionRegistry#loadDynamicDimension does not fire
+        // LevelEvent.Load (confirmed by decompiling dynamicdimensions-neoforge
+        // 0.10.0+cb83d221-dirty -- no EVENT_BUS reference anywhere in its jar), so this
+        // throwaway test dimension must be primed directly -- see NetherFloorNetherClimate's
+        // class Javadoc.
+        NetherFloorNetherClimate.prime(level);
+        return level;
     }
 
     private static ServerLevel loadVanillaOverworldTestDimension(ServerLevel overworld) {
@@ -184,34 +192,30 @@ public final class NetherFloorBiomeGameTests {
     }
 
     /**
-     * Empirical check John explicitly asked for (comment 57364): don't
-     * assume reusing the Overworld's own climate sampling below the seam
-     * gives a non-degenerate Nether biome distribution. Logs (and, when it
-     * runs, asserts) the actual tally of distinct real Nether biomes found
-     * across a wide, sparse grid -- see docs/overworld-nether-floor-biomes.md
-     * for the real tallies this produced across several runs and what was
-     * concluded from them.
-     *
-     * <p>{@code required = false}: each GameTest server run uses a
-     * different random world seed, and a real finding during this
-     * investigation (see the doc) is that a single ~200-block-wide sample
-     * window can land entirely inside one dominant biome's region on an
-     * unlucky seed even though a wider window reliably finds more than one
-     * -- i.e. this specific assertion's pass/fail is seed-dependent by
-     * nature, not a deterministic regression signal, so it must not be a
-     * required CI gate. It still always logs its tally as real evidence.
+     * MINECRAFT-609 acceptance evidence: with the real, seed-correct
+     * vanilla-Nether-native {@code Climate.Sampler}
+     * ({@link NetherFloorNetherClimate}) now driving below-seam biome
+     * selection, John's "only nether_wastes in the Zippy preview" report
+     * (the exact degenerate-distribution risk MINECRAFT-606's own doc
+     * flagged as a named follow-up) must no longer reproduce across a
+     * reasonable fixed area on this environment's deterministic seed-0
+     * dynamic dimension (see {@code docs/overworld-nether-floor-biomes.md}'s
+     * "Playtest route" section for why this environment's dynamic test
+     * dimensions always report {@code level.getSeed() == 0}). Logs the real
+     * tally, and (unlike MINECRAFT-606's own {@code required = false}
+     * diagnostic predecessor of this test, which could legitimately land
+     * inside one dominant biome on a RANDOM seed) is a REQUIRED gate here:
+     * this environment's seed is deterministic, so this grid's real result
+     * is a fixed fact about this build, not a per-run coin flip.
      */
-    @GameTest(template = "empty", timeoutTicks = 400, required = false)
-    public static void belowSeamBiomeDistributionIsNotDegenerate(GameTestHelper helper) {
+    @GameTest(template = "empty", timeoutTicks = 400)
+    public static void belowSeamNetherNativeSamplerProducesRealBiomeVariety(GameTestHelper helper) {
         ServerLevel level = loadPresetOverworldTestDimension(helper.getLevel(), "distribution_test");
         try {
             Set<ResourceKey<Biome>> distinctFound = new HashSet<>();
             int sampled = 0;
-            // Jira follow-up (comment 57382): shrunk from a 7x7 (-288..288) grid -- see
-            // GEN_SAMPLE_RADIUS_CHUNKS's Javadoc for why total forced-chunk volume (not
-            // dimension count) is the real lever on this repo's real shutdown-hang fix.
-            for (int x = -192; x <= 192; x += 96) {
-                for (int z = -192; z <= 192; z += 96) {
+            for (int x = -192; x <= 192; x += 48) {
+                for (int z = -192; z <= 192; z += 48) {
                     Holder<Biome> biome = realBiomeAt(level, x, -32, z);
                     sampled++;
                     biome.unwrapKey().ifPresent(distinctFound::add);
@@ -220,16 +224,16 @@ public final class NetherFloorBiomeGameTests {
 
             helper.getLevel().getServer().sendSystemMessage(
                     net.minecraft.network.chat.Component.literal(
-                            "[MINECRAFT-606] belowSeamBiomeDistributionIsNotDegenerate sampled=" + sampled
-                                    + " distinctNetherBiomes=" + distinctFound));
+                            "[MINECRAFT-609] belowSeamNetherNativeSamplerProducesRealBiomeVariety levelSeed=" + level.getSeed()
+                                    + " sampled=" + sampled + " distinctNetherBiomes=" + distinctFound));
 
-            if (distinctFound.size() < 2) {
+            if (distinctFound.size() < 3) {
                 throw new GameTestAssertException(
-                        "Below-seam biome distribution degenerated to a single biome across " + sampled
-                                + " widely-spread samples: " + distinctFound
-                                + " -- reusing this preset's inherited Overworld climate sampling for Nether "
-                                + "biome selection does not produce real variety; a Nether-native climate "
-                                + "sampler is needed (see docs/overworld-nether-floor-biomes.md follow-up)");
+                        "Below-seam biome distribution found only " + distinctFound.size() + " distinct real Nether "
+                                + "biome(s) across " + sampled + " samples: " + distinctFound
+                                + " -- the Nether-native climate sampler is expected to produce real variety "
+                                + "(see docs/overworld-nether-floor-nether-climate.md for the real tally this grid "
+                                + "produced when this test was written)");
             }
         } finally {
             // Unload deferred -- see succeedAfterUnload's Javadoc (comment 57385).
