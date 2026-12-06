@@ -113,16 +113,26 @@ jobs:
       # with real margin over that observed total, per John's explicit
       # instruction not to cut it close to the observed number.
       #
-      # Packaging guard (comment 57387): piping through `tee` and gating
-      # only on "GAME TESTS COMPLETE" being present in the log is NOT
-      # sufficient on its own -- a timeout/kill landing after that line is
-      # logged but before shutdown actually finishes could leave a log that
-      # still looks complete. `PIPESTATUS[0]` captures the real exit code of
-      # the inner `timeout`-wrapped gradle invocation (124 means GNU
-      # `timeout` itself killed it) so the next step can tell a genuine
-      # completion apart from a kill, and the next step additionally
-      # requires the real "All dimensions are saved" shutdown-completion
-      # line, not just "GAME TESTS COMPLETE".
+      # Packaging guard (comment 57387, tightened per comment 57389/57390):
+      # piping through `tee` and gating only on "GAME TESTS COMPLETE" being
+      # present in the log is NOT sufficient on its own -- a timeout/kill
+      # landing after that line is logged but before shutdown actually
+      # finishes could leave a log that still looks complete. `PIPESTATUS[0]`
+      # captures the real exit code of the inner `timeout`-wrapped gradle
+      # invocation so the next step can check it against the one real,
+      # confirmed-expected value for "runGameTestServer completed with
+      # exactly the 5 documented known failures" -- NOT 124 specifically
+      # (that was only ever the one bad value we'd previously observed from
+      # a timeout kill), but an explicit allowlist of the single good value.
+      #
+      # That expected value is `1`, confirmed from a real passing CI run
+      # (run 47596214703, head bb688599): Gradle's own CLI always exits `1`
+      # on "BUILD FAILED" regardless of how many tests failed -- NOT the
+      # failure count (5) as originally guessed. The next step now hard-
+      # fails on ANY other exit code (124/timeout-kill, 0/unexpected full
+      # pass, 137/143 signal kills, JVM crash codes, etc.), not just 124,
+      # and additionally still requires the real "All dimensions are saved"
+      # shutdown-completion line, not just "GAME TESTS COMPLETE".
       - name: Run GameTest fixture
         continue-on-error: true
         timeout-minutes: 50
@@ -137,8 +147,23 @@ jobs:
         run: |
           GRADLE_EXIT=$(cut -d= -f2 gametest-exit.env 2>/dev/null)
 
-          if [ "$GRADLE_EXIT" = "124" ]; then
-            echo "The GameTest fixture was killed by the 2700s inner timeout -- a timeout/kill is always a hard failure, never treated as a pass, regardless of what the log up to that point looks like."
+          # Explicit allowlist: the ONLY exit code this step accepts is `1`,
+          # confirmed (run 47596214703, head bb688599) as Gradle's own
+          # "BUILD FAILED" exit code when runGameTestServer completes with
+          # required test failures -- the same `1` regardless of how many
+          # tests failed (NOT the failure count, 5, which was never a real
+          # Gradle exit-code convention; it's the known-failure-name/
+          # signature check below that actually proves the count and
+          # identity of the failures). Anything else -- 124 (the inner
+          # `timeout` killing it), 0 (an unexpected full pass, which would
+          # also mean our known FakePlayer-limitation failures mysteriously
+          # vanished), 137/143 (SIGKILL/SIGTERM, e.g. an OOM-kill), any JVM
+          # crash code, or any other value -- hard-fails here instead of
+          # falling through unguarded to the log-content checks below.
+          if [ "$GRADLE_EXIT" != "1" ]; then
+            echo "Gradle's own exit code was '$GRADLE_EXIT', not the one confirmed-expected value '1' for a completed run with the documented known test failures."
+            echo "124 = killed by the 2700s inner timeout. 0 = unexpectedly no test failures at all. Anything else is an abnormal/kill exit (signal, OOM, JVM crash, etc)."
+            echo "A log that merely LOOKS complete is never trusted on its own -- this is a hard failure regardless of log contents."
             exit 1
           fi
 

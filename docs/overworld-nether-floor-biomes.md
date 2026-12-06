@@ -631,6 +631,25 @@ timeout) regardless of log contents, and additionally requires the real
 `ThreadedAnvilChunkStorage: All dimensions are saved` shutdown-completion
 line before accepting the exact-five-failure-signature match as a pass.
 
+**Correction (comment 57389/57390, head `bb688599` -> new head): the guard
+above was itself under-specified.** Rejecting only `124` meant any OTHER
+abnormal exit -- an OOM-kill, a different signal, a JVM crash -- fell
+through unguarded to the log-content checks, and the step never actually
+confirmed the exit code equalled the real expected value for "completed
+with exactly the 5 documented known failures" (it had never been
+confirmed at all; `5`, matching the failure count, was floated as a
+plausible guess but was never Gradle's real convention). The real value
+was confirmed directly from a genuine passing hosted run (run
+`47596214703`, head `bb688599`): Gradle's own CLI exits `1` on `BUILD
+FAILED` regardless of how many required tests failed -- the failure
+*count* and *identity* are what the exact-five-failure-signature check
+below already proves, separately. The "Verify GameTest failures match the
+known FakePlayer limitation exactly" step now checks `GRADLE_EXIT` against
+an explicit allowlist of exactly `1` and hard-fails on anything else
+(`124`/timeout-kill, `0`/unexpected full pass, `137`/`143`/other signal or
+crash codes included) -- combined with, not replacing, the existing
+exact-failure-signature and real-shutdown-line checks.
+
 ## Known, intentionally out-of-scope follow-ups
 
 1. A genuine Nether-native second `Climate.Sampler` for the below-seam
