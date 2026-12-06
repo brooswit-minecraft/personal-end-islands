@@ -5,7 +5,6 @@ import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import net.minecraft.core.Holder;
 import net.minecraft.core.QuartPos;
-import net.minecraft.util.Mth;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.biome.Climate;
@@ -111,8 +110,7 @@ public final class NetherFloorBiomeSource extends BiomeSource {
         int blockZ = QuartPos.toBlock(quartZ);
         double continentalness = sampler.continentalness()
                 .compute(new DensityFunction.SinglePointContext(blockX, 0, blockZ));
-        double seamHeight = NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS * Mth.clamp(continentalness, -1.0, 1.0);
-        return QuartPos.toBlock(quartY) < seamHeight;
+        return NetherFloorOverworldPreset.isBelowSeamGivenContinentalness(continentalness, quartY);
     }
 
     @Override

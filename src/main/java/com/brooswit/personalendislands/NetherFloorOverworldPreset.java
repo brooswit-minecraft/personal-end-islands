@@ -78,7 +78,50 @@ public final class NetherFloorOverworldPreset {
     public static double seamHeight(ServerLevel level, int x, int z) {
         DensityFunction continentalness = level.getChunkSource().randomState().sampler().continentalness();
         double sample = continentalness.compute(new DensityFunction.SinglePointContext(x, 0, z));
-        return SEAM_AMPLITUDE_BLOCKS * Mth.clamp(sample, -1.0, 1.0);
+        return seamHeightFromContinentalness(sample);
+    }
+
+    /**
+     * Pure arithmetic half of {@link #seamHeight} -- the clamp+scale
+     * formula applied to an already-sampled continentalness value, with no
+     * engine/registry dependency at all (John's comment 57458). Lets the
+     * branch arithmetic itself be unit tested with injected values (no
+     * server/GameTestServer boot), separately from whether the real
+     * density function is wired up correctly -- see
+     * {@code NetherFloorSeamArithmeticTest}.
+     */
+    public static double seamHeightFromContinentalness(double continentalness) {
+        return SEAM_AMPLITUDE_BLOCKS * Mth.clamp(continentalness, -1.0, 1.0);
+    }
+
+    /**
+     * Pure arithmetic half of {@code NetherFloorBiomeSource#isBelowSeam} --
+     * the seam-height formula and the quart-anchor-vs-seam comparison,
+     * given an already-sampled continentalness value, with no
+     * engine/registry dependency at all (John's comment 57458: inject a
+     * continentalness value directly rather than search for a seed where a
+     * real sample happens to land on the discriminating side).
+     *
+     * <p>Deliberately kept on this class, not on {@code NetherFloorBiomeSource}:
+     * that class's static {@code CODEC} field transitively triggers
+     * {@code BuiltInRegistries}/{@code FeatureFlags} static init the
+     * moment the class is loaded (confirmed locally -- fails outside a
+     * full NeoForge modlauncher boot with "Not bootstrapped" / a
+     * {@code LoadingModList} NPE, even after calling vanilla's own
+     * {@code Bootstrap.bootStrap()}), which would defeat the entire point
+     * of a no-boot unit test. This class has no such static initializer.
+     *
+     * <p>Note that {@code quartY}'s own anchor ({@link net.minecraft.core.QuartPos#toBlock})
+     * is the only quart-rounding this formula itself performs -- which
+     * world X/Z the caller's continentalness value came from (and that it
+     * would really be sampled at that quart cell's own anchor, e.g. world
+     * x=15 maps to block x=12, x=16 to x=16 unchanged) is a fact about the
+     * real engine's density function, not something this pure method can
+     * confirm by itself.
+     */
+    public static boolean isBelowSeamGivenContinentalness(double continentalness, int quartY) {
+        double seam = seamHeightFromContinentalness(continentalness);
+        return net.minecraft.core.QuartPos.toBlock(quartY) < seam;
     }
 
     /** True at (x, y, z) strictly below this column's local seam height -- see class Javadoc. */

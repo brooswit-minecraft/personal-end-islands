@@ -57,6 +57,19 @@ repositories {
 dependencies {
     implementation "net.neoforged:neoforge:${neo_version}"
     implementation "dev.galacticraft:dynamicdimensions-neoforge:${dynamicdimensions_version}"
+
+    // Plain JUnit 5 for src/test -- deliberately separate from the
+    // GameTest fixture under src/main/.../gametest: these never boot a
+    // server or GameTestServer, no modlauncher/registry bootstrap, no
+    // Minecraft runtime at all. Only for pure-arithmetic helpers that take
+    // injected values directly (see NetherFloorSeamArithmeticTest and
+    // John's comment 57458) -- never for anything needing the real engine.
+    testImplementation platform('org.junit:junit-bom:5.10.3')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
 }
 
 tasks.withType(ProcessResources).configureEach {
