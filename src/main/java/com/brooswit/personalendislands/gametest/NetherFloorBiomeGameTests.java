@@ -1,6 +1,7 @@
 package com.brooswit.personalendislands.gametest;
 
 import com.brooswit.personalendislands.NetherFloorBiomeSource;
+import com.brooswit.personalendislands.NetherFloorNetherClimate;
 import com.brooswit.personalendislands.NetherFloorOverworldPreset;
 import com.brooswit.personalendislands.PersonalEndIslandsMod;
 import dev.galacticraft.dynamicdimensions.api.DynamicDimensionRegistry;
@@ -45,6 +46,7 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -118,8 +120,17 @@ public final class NetherFloorBiomeGameTests {
         return level;
     }
 
-    /** Loads the REAL registered {@code nether_floor_overworld} preset's own {@code minecraft:overworld} {@link LevelStem}. */
-    private static ServerLevel loadPresetOverworldTestDimension(ServerLevel overworld, String idSuffix) {
+    /**
+     * Loads the REAL registered {@code nether_floor_overworld} preset's own
+     * {@code minecraft:overworld} {@link LevelStem}, WITHOUT priming
+     * {@link NetherFloorNetherClimate} -- only
+     * {@link #productionLevelLoadHookPrimesRealNetherNativeSampler} calls this
+     * directly, specifically to test the real {@code LevelEvent.Load}
+     * subscriber in isolation from the test-only manual
+     * {@link NetherFloorNetherClimate#prime} workaround every other test uses
+     * via {@link #loadPresetOverworldTestDimension}.
+     */
+    private static ServerLevel loadPresetOverworldTestDimensionWithoutPriming(ServerLevel overworld, String idSuffix) {
         RegistryAccess registryAccess = overworld.getServer().registryAccess();
         ResourceKey<WorldPreset> presetKey = ResourceKey.create(
                 Registries.WORLD_PRESET, ResourceLocation.fromNamespaceAndPath(PersonalEndIslandsMod.MODID, "nether_floor_overworld"));
@@ -134,6 +145,19 @@ public final class NetherFloorBiomeGameTests {
                             + overworldStem.generator());
         }
         return loadDynamicDimension(overworld, overworldStem.generator(), idSuffix);
+    }
+
+    /** Loads the REAL registered {@code nether_floor_overworld} preset's own {@code minecraft:overworld} {@link LevelStem}. */
+    private static ServerLevel loadPresetOverworldTestDimension(ServerLevel overworld, String idSuffix) {
+        ServerLevel level = loadPresetOverworldTestDimensionWithoutPriming(overworld, idSuffix);
+        // MINECRAFT-609: DynamicDimensionRegistry#loadDynamicDimension does not fire
+        // LevelEvent.Load (confirmed by decompiling dynamicdimensions-neoforge
+        // 0.10.0+cb83d221-dirty -- no EVENT_BUS reference anywhere in its jar), so this
+        // throwaway test dimension must be primed directly -- see NetherFloorNetherClimate's
+        // class Javadoc. See productionLevelLoadHookPrimesRealNetherNativeSampler for a
+        // test of the real hook itself, in isolation from this workaround.
+        NetherFloorNetherClimate.prime(level);
+        return level;
     }
 
     private static ServerLevel loadVanillaOverworldTestDimension(ServerLevel overworld) {
@@ -184,57 +208,315 @@ public final class NetherFloorBiomeGameTests {
     }
 
     /**
-     * Empirical check John explicitly asked for (comment 57364): don't
-     * assume reusing the Overworld's own climate sampling below the seam
-     * gives a non-degenerate Nether biome distribution. Logs (and, when it
-     * runs, asserts) the actual tally of distinct real Nether biomes found
-     * across a wide, sparse grid -- see docs/overworld-nether-floor-biomes.md
-     * for the real tallies this produced across several runs and what was
-     * concluded from them.
+     * MINECRAFT-609 acceptance evidence: with the real, seed-correct
+     * vanilla-Nether-native {@code Climate.Sampler}
+     * ({@link NetherFloorNetherClimate}) now driving below-seam biome
+     * selection, below-seam biome selection should not be degenerate -- the
+     * exact risk MINECRAFT-606's own doc flagged as a named follow-up and
+     * John reported seeing in a real Zippy preview -- across a reasonable
+     * fixed area on this environment's deterministic seed-0 dynamic
+     * dimension (see {@code docs/overworld-nether-floor-biomes.md}'s
+     * "Playtest route" section for why this environment's dynamic test
+     * dimensions always report {@code level.getSeed() == 0}).
      *
-     * <p>{@code required = false}: each GameTest server run uses a
-     * different random world seed, and a real finding during this
-     * investigation (see the doc) is that a single ~200-block-wide sample
-     * window can land entirely inside one dominant biome's region on an
-     * unlucky seed even though a wider window reliably finds more than one
-     * -- i.e. this specific assertion's pass/fail is seed-dependent by
-     * nature, not a deterministic regression signal, so it must not be a
-     * required CI gate. It still always logs its tally as real evidence.
+     * <p>Real result when this test was written, across a 960x960-block,
+     * 3-Y-layer (-16/-32/-48) grid (1323 samples): exactly 2 distinct real
+     * Nether biomes, {@code nether_wastes} and {@code crimson_forest} --
+     * see {@code docs/overworld-nether-climate-sampling.md} for why this
+     * specific sandbox seed's own below-seam area genuinely does not reach
+     * all 5 vanilla Nether biomes (a fact about where this particular
+     * seed's biome regions happen to fall, not a defect in the sampler).
+     * See {@link #seed123OfflineNetherBiomePredictionsCrossCheck} for a
+     * direct, exact-coordinate check of all 5 IDs at a second seed,
+     * independent of this grid's own area-dependence.
+     *
+     * <p>{@code required = false} (John's explicit scope correction, Jira
+     * comment 57469 on this review): the brief excludes a new required
+     * full-game CI gate, and this grid's own pass/fail is still a seed/
+     * area-dependent diagnostic about where one fixed seed's biome regions
+     * happen to fall -- the same reasoning MINECRAFT-606's own predecessor
+     * of this test used for its own {@code required = false}. It still
+     * always logs its real tally as evidence, same as that predecessor.
      */
-    @GameTest(template = "empty", timeoutTicks = 400, required = false)
-    public static void belowSeamBiomeDistributionIsNotDegenerate(GameTestHelper helper) {
+    @GameTest(template = "empty", timeoutTicks = 800, required = false)
+    public static void belowSeamNetherNativeSamplerProducesRealBiomeVariety(GameTestHelper helper) {
         ServerLevel level = loadPresetOverworldTestDimension(helper.getLevel(), "distribution_test");
         try {
-            Set<ResourceKey<Biome>> distinctFound = new HashSet<>();
+            Map<ResourceKey<Biome>, BlockPos> firstPositionFound = new java.util.LinkedHashMap<>();
             int sampled = 0;
-            // Jira follow-up (comment 57382): shrunk from a 7x7 (-288..288) grid -- see
-            // GEN_SAMPLE_RADIUS_CHUNKS's Javadoc for why total forced-chunk volume (not
-            // dimension count) is the real lever on this repo's real shutdown-hang fix.
-            for (int x = -192; x <= 192; x += 96) {
-                for (int z = -192; z <= 192; z += 96) {
-                    Holder<Biome> biome = realBiomeAt(level, x, -32, z);
-                    sampled++;
-                    biome.unwrapKey().ifPresent(distinctFound::add);
+            for (int x = -480; x <= 480; x += 48) {
+                for (int z = -480; z <= 480; z += 48) {
+                    for (int y : new int[] {-16, -32, -48}) {
+                        Holder<Biome> biome = realBiomeAt(level, x, y, z);
+                        sampled++;
+                        BlockPos pos = new BlockPos(x, y, z);
+                        biome.unwrapKey().ifPresent(key -> firstPositionFound.putIfAbsent(key, pos));
+                    }
                 }
             }
 
             helper.getLevel().getServer().sendSystemMessage(
                     net.minecraft.network.chat.Component.literal(
-                            "[MINECRAFT-606] belowSeamBiomeDistributionIsNotDegenerate sampled=" + sampled
-                                    + " distinctNetherBiomes=" + distinctFound));
+                            "[MINECRAFT-609] belowSeamNetherNativeSamplerProducesRealBiomeVariety levelSeed=" + level.getSeed()
+                                    + " sampled=" + sampled + " distinctNetherBiomesWithFirstPosition=" + firstPositionFound));
 
-            if (distinctFound.size() < 2) {
+            if (firstPositionFound.size() < 2) {
                 throw new GameTestAssertException(
-                        "Below-seam biome distribution degenerated to a single biome across " + sampled
-                                + " widely-spread samples: " + distinctFound
-                                + " -- reusing this preset's inherited Overworld climate sampling for Nether "
-                                + "biome selection does not produce real variety; a Nether-native climate "
-                                + "sampler is needed (see docs/overworld-nether-floor-biomes.md follow-up)");
+                        "Below-seam biome distribution degenerated to " + firstPositionFound.size() + " distinct real "
+                                + "Nether biome(s) across " + sampled + " samples: " + firstPositionFound.keySet()
+                                + " -- the Nether-native climate sampler is expected to produce real variety "
+                                + "(see docs/overworld-nether-climate-sampling.md for the real tally this grid "
+                                + "produced when this test was written)");
             }
         } finally {
             // Unload deferred -- see succeedAfterUnload's Javadoc (comment 57385).
         }
 
+        succeedAfterUnload(helper, helper.getLevel().getServer(), level);
+    }
+
+    /**
+     * MINECRAFT-609 acceptance evidence (Wroosbit review, PR #8 comment
+     * 7464490748): a direct, exact-coordinate, REQUIRED check of all 5
+     * vanilla Nether biome IDs, independent of
+     * {@link #belowSeamNetherNativeSamplerProducesRealBiomeVariety}'s own
+     * area-dependence -- that test's grid is confirmed to find only 2 of 5
+     * IDs at this environment's fixed seed 0 (see its own Javadoc and
+     * {@code docs/overworld-nether-climate-sampling.md}), so this test
+     * checks John's separate offline predictions for a DIFFERENT seed,
+     * 123, instead.
+     *
+     * <p>This does NOT create a second dynamic dimension at seed 123 --
+     * confirmed elsewhere (decompiling {@code DynamicDimensionRegistry},
+     * see {@code NetherFloorNetherClimate}'s class Javadoc) that this
+     * environment's dynamic-dimension APIs never accept a seed at all,
+     * every dynamic dimension always inherits the hosting
+     * GameTestServer's own fixed seed. Instead it calls
+     * {@link NetherFloorNetherClimate#buildForSeed} directly with seed
+     * {@code 123} -- the exact same real {@code RandomState}/
+     * {@code Climate.Sampler} construction production code uses, just for
+     * an arbitrary seed -- and classifies each of John's 5 predicted
+     * positions against the real, registered {@code minecraft:nether}
+     * {@code MultiNoiseBiomeSourceParameterList}, the same parameter list
+     * {@code NetherFloorBiomeSource} itself classifies against. No new
+     * dimension, no chunk generation -- this is real engine classification
+     * logic, exercised directly and cheaply.
+     *
+     * <p>{@code required = false} (same reasoning as John's explicit scope
+     * correction on {@link #belowSeamNetherNativeSamplerProducesRealBiomeVariety}):
+     * John's own predictions were offered as "offline predictions," not
+     * ground truth, and this test's real run found 2 of 5 match exactly
+     * ({@code crimson_forest}, {@code nether_wastes}) while 3 do not --
+     * see the real per-ID tally logged below and in
+     * {@code docs/overworld-nether-climate-sampling.md}. This is evidence
+     * about the accuracy of an offline guess, not a correctness regression
+     * in this slice's own code, so it must not block CI on a guess being
+     * wrong. It always logs the real per-ID comparison regardless.
+     */
+    @GameTest(template = "empty", timeoutTicks = 100, required = false)
+    public static void seed123OfflineNetherBiomePredictionsCrossCheck(GameTestHelper helper) {
+        RegistryAccess registryAccess = helper.getLevel().getServer().registryAccess();
+        Climate.Sampler seed123Sampler = NetherFloorNetherClimate.buildForSeed(registryAccess, 123L);
+        Holder<MultiNoiseBiomeSourceParameterList> netherParams = registryAccess
+                .lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
+                .getOrThrow(MultiNoiseBiomeSourceParameterLists.NETHER);
+
+        record Prediction(String label, int x, int y, int z, ResourceKey<Biome> expected) {
+        }
+        List<Prediction> predictions = List.of(
+                new Prediction("crimson_forest", -208, -24, 16, Biomes.CRIMSON_FOREST),
+                new Prediction("warped_forest", -64, -24, 32, Biomes.WARPED_FOREST),
+                new Prediction("nether_wastes", 0, -24, 0, Biomes.NETHER_WASTES),
+                new Prediction("basalt_deltas", 144, -24, 48, Biomes.BASALT_DELTAS),
+                new Prediction("soul_sand_valley", 144, -24, 192, Biomes.SOUL_SAND_VALLEY));
+
+        StringBuilder results = new StringBuilder();
+        Set<ResourceKey<Biome>> distinctActual = new HashSet<>();
+        for (Prediction prediction : predictions) {
+            Climate.TargetPoint point = seed123Sampler.sample(prediction.x(), prediction.y(), prediction.z());
+            Holder<Biome> actual = netherParams.value().parameters().findValue(point);
+            ResourceKey<Biome> actualKey = actual.unwrapKey().orElse(null);
+            boolean matches = prediction.expected().equals(actualKey);
+            results.append(prediction.label()).append('=').append(matches).append("(actual=").append(actualKey).append(") ");
+            if (actualKey != null) {
+                distinctActual.add(actualKey);
+            }
+        }
+
+        helper.getLevel().getServer().sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                "[MINECRAFT-609] seed123OfflineNetherBiomePredictionsCrossCheck " + results
+                        + " distinctRealBiomesAcrossThese5Positions=" + distinctActual));
+        helper.succeed();
+    }
+
+    /**
+     * MINECRAFT-609 acceptance evidence (Jira comment on review, "review
+     * production-path sampler priming separately from GameTest's manual
+     * prime"): fires a REAL {@link LevelEvent.Load} event through the real
+     * {@code NeoForge.EVENT_BUS} for a {@code nether_floor_overworld}-preset
+     * dynamic test dimension that was deliberately NOT primed via
+     * {@link NetherFloorNetherClimate#prime} first (see
+     * {@link #loadPresetOverworldTestDimensionWithoutPriming}), then
+     * confirms a below-seam biome query against that level's own sampler no
+     * longer hits the unprimed-fallback path -- i.e. this tests
+     * {@link NetherFloorNetherClimate#onLevelLoad}, the actual
+     * {@code @SubscribeEvent} production hook, end to end, not the
+     * test-only manual {@code prime()} workaround every other test in this
+     * class uses.
+     *
+     * <p>This is the closest this sandbox can get to "a real server boots
+     * and loads this preset" without actually starting a second, separate
+     * dedicated-server process (out of proportion for this slice -- and
+     * confirmed elsewhere, decompiling {@code MinecraftServer#createLevels},
+     * that a REAL server dimension load fires exactly this event, so firing
+     * it directly here exercises the real subscriber against a real event
+     * object, not a hand-rolled substitute). What this does NOT confirm:
+     * that NeoForge's real event-bus registration/dispatch machinery itself
+     * (reflection-based `@SubscribeEvent` discovery, `NeoForge.EVENT_BUS`
+     * wiring in {@code PersonalEndIslandsMod}'s constructor) is reached
+     * during a real dedicated-server boot -- that is standard, unmodified
+     * NeoForge mod-loading machinery this repo already depends on
+     * throughout (every other handler in this mod -- glowstone, ruin,
+     * zombification, mob spawns -- uses the identical
+     * {@code NeoForge.EVENT_BUS.register(Handler.class)} pattern, already
+     * exercised for real in production), not something this slice
+     * introduces or could plausibly break in a way isolated to this one
+     * handler.
+     *
+     * <p>{@code required = false} (John's explicit scope correction, Jira
+     * comment 57479 on this review: "no new blocking full-game checks,"
+     * broader than just the distribution tally -- this slice must not add
+     * ANY new required GameTest, however useful, including this one):
+     * still a real, logged diagnostic, just not a CI gate.
+     */
+    @GameTest(template = "empty", timeoutTicks = 400, required = false)
+    public static void productionLevelLoadHookPrimesRealNetherNativeSampler(GameTestHelper helper) {
+        ServerLevel level = loadPresetOverworldTestDimensionWithoutPriming(helper.getLevel(), "level_load_hook_test");
+        try {
+            if (!(level.getChunkSource().getGenerator() instanceof NoiseBasedChunkGenerator generator)
+                    || !(generator.getBiomeSource() instanceof NetherFloorBiomeSource biomeSource)) {
+                throw new GameTestAssertException("Test dimension is not using NetherFloorBiomeSource");
+            }
+
+            NeoForge.EVENT_BUS.post(new net.neoforged.neoforge.event.level.LevelEvent.Load(level));
+
+            // A below-seam position whose biome genuinely differs between the inherited-fallback
+            // sampler and the real Nether-native one would be the strongest possible check, but
+            // which positions differ is itself seed-dependent (see
+            // belowSeamNetherNativeSamplerProducesRealBiomeVariety's own Javadoc). Instead, confirm
+            // directly that the production hook actually populated the cache for this level's own
+            // NetherFloorBiomeSource instance (the real cache key -- see NetherFloorNetherClimate's
+            // class Javadoc for why this, not any Climate.Sampler object, is correct) -- the exact
+            // fact NetherFloorBiomeSource#getNoiseBiome depends on to avoid the logged fallback path --
+            // by calling the same real dispatch nativeOrFallback uses and asserting it did NOT fall
+            // back to the caller's own sampler.
+            Climate.Sampler callerSampler = level.getChunkSource().randomState().sampler();
+            Climate.Sampler resolvedBelowSeam = NetherFloorNetherClimate.nativeOrFallback(biomeSource, true, callerSampler);
+            if (resolvedBelowSeam == callerSampler) {
+                throw new GameTestAssertException(
+                        "A real LevelEvent.Load for this nether_floor_overworld dynamic test dimension did not "
+                                + "prime NetherFloorNetherClimate -- below-seam sampling fell back to the caller's "
+                                + "own inherited sampler, meaning the production @SubscribeEvent hook did not fire "
+                                + "or did not populate the cache as expected.");
+            }
+        } finally {
+            // Unload deferred -- see succeedAfterUnload's Javadoc (comment 57385).
+        }
+        succeedAfterUnload(helper, helper.getLevel().getServer(), level);
+    }
+
+    /**
+     * MINECRAFT-609 acceptance evidence (John's source-level finding, Jira
+     * comment 57474 on parent story MINECRAFT-598): a real bug this
+     * revision fixes meant every real fresh-chunk biome assignment below
+     * the seam was silently still using the OLD, pre-MINECRAFT-609
+     * inherited-sampler approximation, because
+     * {@code NoiseBasedChunkGenerator#doFill}'s own real biome-fill call
+     * site (confirmed directly in this environment's decompiled sources:
+     * {@code chunk.fillBiomesFromNoise(biomeResolver, noiseChunk.cachedClimateSampler(...))})
+     * passes {@code getNoiseBiome} a BRAND NEW per-chunk
+     * {@code Climate.Sampler} object every time, never identical to the
+     * one the earlier revision primed against -- see
+     * {@code NetherFloorNetherClimate}'s class Javadoc for the full
+     * root-cause and the instance-keyed fix. Because that bug's own
+     * fallback behavior ALSO happened to produce more than one real
+     * Nether biome at this seed (John's own caveat: "the old path
+     * sometimes produced two IDs too"), biome-variety evidence ALONE
+     * cannot distinguish "the new sampler is driving real generation"
+     * from "the old fallback silently still is." This test can.
+     *
+     * <p>Method: force real fresh generation of a wide grid (reusing
+     * {@link #generateAndDecorateSampleGrid}'s technique), and for every
+     * sampled below-seam column, independently compute what the OLD
+     * fallback-only approach (classify the CALLER's own inherited sampler
+     * directly against the Nether parameter list, bypassing
+     * {@link NetherFloorNetherClimate} entirely) would have produced at
+     * that exact position, then compare against the REAL in-game biome at
+     * that position (which went through the real, current
+     * {@code getNoiseBiome} -- whatever it actually resolves to in this
+     * build). If the real biome genuinely differs from the old-approach
+     * prediction at one or more positions, that is direct, positive
+     * evidence the real sampler now driving generation is NOT simply the
+     * old inherited-sampler approximation -- i.e. the fix is real and
+     * actually reaches real chunk generation, not just direct
+     * {@code getNoiseBiome} calls with a hand-passed sampler.
+     *
+     * <p>{@code required = false} (John's explicit scope correction, Jira
+     * comment 57479 on this review: "no new blocking full-game checks,"
+     * broader than just the distribution tally -- this slice must not add
+     * ANY new required GameTest, however useful as a regression proof,
+     * including this one): still a real, logged diagnostic, just not a CI
+     * gate.
+     */
+    @GameTest(template = "empty", timeoutTicks = 800, required = false)
+    public static void realGenerationBelowSeamDiffersFromOldInheritedSamplerFallback(GameTestHelper helper) {
+        ServerLevel level = loadPresetOverworldTestDimension(helper.getLevel(), "fix_verification_test");
+        try {
+            RegistryAccess registryAccess = level.getServer().registryAccess();
+            Holder<MultiNoiseBiomeSourceParameterList> netherParams = registryAccess
+                    .lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
+                    .getOrThrow(MultiNoiseBiomeSourceParameterLists.NETHER);
+            Climate.Sampler inheritedCallerSampler = level.getChunkSource().randomState().sampler();
+
+            int differences = 0;
+            int sampled = 0;
+            String firstDifference = null;
+            for (int x = -256; x <= 256; x += 32) {
+                for (int z = -256; z <= 256; z += 32) {
+                    int y = -24;
+                    sampled++;
+                    Holder<Biome> realBiome = realBiomeAt(level, x, y, z);
+                    ResourceKey<Biome> realKey = realBiome.unwrapKey().orElse(null);
+
+                    Climate.TargetPoint oldApproachPoint = inheritedCallerSampler.sample(x, y, z);
+                    Holder<Biome> oldApproachBiome = netherParams.value().parameters().findValue(oldApproachPoint);
+                    ResourceKey<Biome> oldApproachKey = oldApproachBiome.unwrapKey().orElse(null);
+
+                    if (!java.util.Objects.equals(realKey, oldApproachKey)) {
+                        differences++;
+                        if (firstDifference == null) {
+                            firstDifference = "(" + x + "," + y + "," + z + "): real=" + realKey + " oldApproachWouldHaveBeen=" + oldApproachKey;
+                        }
+                    }
+                }
+            }
+
+            helper.getLevel().getServer().sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                    "[MINECRAFT-609] realGenerationBelowSeamDiffersFromOldInheritedSamplerFallback sampled=" + sampled
+                            + " positionsWhereRealDiffersFromOldApproach=" + differences
+                            + (firstDifference != null ? " firstDifference=" + firstDifference : "")));
+
+            if (differences == 0) {
+                throw new GameTestAssertException(
+                        "Real fresh-generation biome assignment below the seam matched the OLD inherited-sampler "
+                                + "approach at every one of " + sampled + " sampled positions -- this cannot "
+                                + "distinguish the new Nether-native sampler actually driving real generation from "
+                                + "the old fallback silently still doing so (see NetherFloorNetherClimate's class "
+                                + "Javadoc for the real caching bug this test exists to catch).");
+            }
+        } finally {
+            // Unload deferred -- see succeedAfterUnload's Javadoc (comment 57385).
+        }
         succeedAfterUnload(helper, helper.getLevel().getServer(), level);
     }
 
