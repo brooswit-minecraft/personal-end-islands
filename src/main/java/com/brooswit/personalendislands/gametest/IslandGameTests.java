@@ -541,11 +541,32 @@ public final class IslandGameTests {
         helper.succeed();
     }
 
-    /** Solid ground under every horizontal neighbor, so any checked side is a safe landing spot. */
+    /**
+     * Solid ground under every horizontal neighbor, so any checked side is
+     * a safe landing spot.
+     *
+     * <p>Review follow-up (Jira comment 57372, CI run
+     * 47564700646/job/145813707538): "empty" GameTest templates run over
+     * real underlying Overworld terrain, not a cleared box -- a caller
+     * placing a portal far from a test's own origin (e.g. 30 blocks out)
+     * can land its neighbor cells on top of whatever real terrain already
+     * occupies that world position. The floor-only version of this helper
+     * guaranteed solid ground below each neighbor but did not guarantee
+     * the standing space itself was clear, so a real overhang/leaf/stone
+     * block already present there could still make that side an invalid
+     * landing spot depending on the test structure's actual absolute world
+     * position that run -- a test-fixture gap, not a production routing
+     * bug. Explicitly clearing two blocks of headroom at each neighbor
+     * makes every checked side unconditionally safe regardless of
+     * pre-existing real terrain.
+     */
     private static void placePortalWithSafeFloorAllSides(ServerLevel level, BlockPos portalPos) {
         level.setBlock(portalPos, Blocks.NETHER_PORTAL.defaultBlockState(), 2);
         for (Direction direction : Direction.Plane.HORIZONTAL) {
-            level.setBlock(portalPos.relative(direction).below(), Blocks.STONE.defaultBlockState(), 2);
+            BlockPos neighbor = portalPos.relative(direction);
+            level.setBlock(neighbor.below(), Blocks.STONE.defaultBlockState(), 2);
+            level.setBlock(neighbor, Blocks.AIR.defaultBlockState(), 2);
+            level.setBlock(neighbor.above(), Blocks.AIR.defaultBlockState(), 2);
         }
     }
 
