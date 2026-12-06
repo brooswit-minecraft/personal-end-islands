@@ -47,8 +47,8 @@ import java.util.stream.Stream;
  * real Zippy preview, which is what this slice fixes. At/above the seam,
  * sampling is completely unchanged: the caller's own inherited sampler
  * against {@code overworldPreset}, same as before.
- * {@code docs/overworld-nether-floor-nether-climate.md} records this
- * slice's own real evidence.
+ * {@code docs/overworld-nether-climate-sampling.md} records this slice's
+ * own real evidence.
  *
  * <p><b>MINECRAFT-608 -- tracking the contoured seam, not a flat Y=0
  * line:</b> height-aware selection now switches at this column's local
