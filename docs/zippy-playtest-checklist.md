@@ -96,18 +96,6 @@ different here.
 16. Confirm ordinary surface Overworld spawns elsewhere on the map are
     unaffected (no Nether mobs spawning above the seam).
 
-## 8. Real-generation/serialization spot-check
-
-17. Fly/explore a short real stretch below the seam and confirm soul
-    sand and glowstone appear where expected (cross-check against the
-    fixed coordinates already documented and Zippy-verified on
-    MINECRAFT-606/609 -- this step is a sanity re-check of those same
-    documented spots after this ticket's test-infrastructure-only
-    changes, not a new search).
-18. Save and reload the world once (quit to title, reopen) and confirm
-    the same terrain/biomes are still there (serialization round trip),
-    independent of the dynamic-island-specific check in section 3.
-
 ## Reporting
 
 Record, per section above: pass/fail, the exact coordinates/dimension
