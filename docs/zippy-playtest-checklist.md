@@ -66,9 +66,15 @@ fires for a portal built in the Overworld. Combining the old separate
 9. Rejoin as player 1. You will land back in the Overworld, **not**
    automatically on your island -- that is expected, not a bug.
 10. Build and light a normal Nether portal **in the Overworld** (not on
-    the island -- an island-built portal is not intercepted) and step
-    through it with your feet at `Y>=0`.
-11. Confirm you arrive back at the SAME island dimension id recorded in
+    the island -- an island-built portal is not intercepted).
+11. **While still standing in the Overworld, before stepping through
+    that portal**: place a bed nearby and sleep in it once, to set it
+    as your valid Overworld respawn point for section 5 below (this
+    fresh world has no bed yet, and the only tested way back to the
+    Overworld from the island is this same portal, so set the bed up
+    now while you're already here rather than returning later).
+12. Now step through that lit portal with your feet at `Y>=0`.
+13. Confirm you arrive back at the SAME island dimension id recorded in
     step 5, not the real Nether and not another player's island, and
     that the marker block from step 6 is still there, unchanged.
 
@@ -79,16 +85,16 @@ their portal (an Overworld Nether portal always routes its own user back
 to *their own* island, per section 3 above) -- visiting a foreign island
 needs a real second login plus an operator teleport.
 
-12. Confirm a second real test login is actually available for this
+14. Confirm a second real test login is actually available for this
     playtest. **If a second real login is not available, mark this
     section unchecked/not verified rather than substituting a single
     account, a bot, or skipping ahead.**
-13. With that second login, join in Survival, then have an operator
+15. With that second login, join in Survival, then have an operator
     `/teleport` that second player into player 1's already-loaded
     island dimension.
-14. Confirm player 2 is forced into Adventure mode while present there
+16. Confirm player 2 is forced into Adventure mode while present there
     (cannot break/place blocks).
-15. Confirm player 2 reverts to Survival immediately on leaving.
+17. Confirm player 2 reverts to Survival immediately on leaving.
 
 ## 5. Fountain's return priority and unrelated-transfer exemption
 
@@ -96,9 +102,13 @@ John's correction: the fountain's actual return priority is (1) a safe
 landing beside the player's last-used **lit** Overworld Nether portal,
 then (2) a valid Overworld bed, then (3) Overworld world spawn -- not
 just bed-or-spawn. Also, the unrelated-transfer exemption must be
-confirmed by the actual game event, not just by eye.
+confirmed by the actual game event, not just by eye. The bed used below
+is the one already placed and slept in back in section 3, step 11 --
+while still in the Overworld, before stepping through that section's
+portal -- since that portal is the only tested route between the
+island and the Overworld.
 
-16. On your own island, stand well away from the exit fountain
+18. On your own island, stand well away from the exit fountain
     (the prebuilt structure near `X=+5, Y=65, Z=0` relative to the
     island origin) and try any unrelated End-ward transfer available in
     this build (e.g. an admin teleport to the End, if permitted for
@@ -107,11 +117,10 @@ confirmed by the actual game event, not just by eye.
     transfer with no interception** (e.g. via server logs/a debug
     command) -- if you cannot confirm the event fired, report this step
     as "not verified," not as a pass.
-17. **Setup**: this fresh world has no bed yet. Using the lit Overworld
-    Nether portal from section 3, go to the Overworld and place a bed
-    there, then sleep in it once to set it as your valid respawn point.
-    Have an operator teleport you back onto your island afterward.
-18. Now walk onto the fountain's own End Portal block (within a few
+19. **Reset**: if that unrelated transfer succeeded, you are now in the
+    real End. Have an operator teleport you back onto your own island
+    (the dimension id recorded in section 3) before continuing.
+20. Now walk onto the fountain's own End Portal block (within a few
     blocks of `X=+5, Y=65, Z=0`) and confirm THAT crossing IS intercepted.
     Exercise all three fallback tiers below, in this order, to prove
     both the branches and their priority (not just whichever one
@@ -122,8 +131,8 @@ confirmed by the actual game event, not just by eye.
     next tier -- do not rely on the fountain crossing itself to get you
     back to the island between tiers.
     a. With the lit Overworld Nether portal from section 3 still
-       standing and the bed from step 17 still valid, cross the
-       fountain portal and confirm you land safely beside that lit
+       standing and the bed from section 3, step 11 still valid, cross
+       the fountain portal and confirm you land safely beside that lit
        portal (highest priority, even with a valid bed also available).
     b. Operator-teleport back onto your island. Have an operator
        extinguish or break that Overworld Nether portal (keep the bed
@@ -138,7 +147,7 @@ confirmed by the actual game event, not just by eye.
 
 ## 6. Natural-survival spawn runs (the two heaviest GameTest removals)
 
-19. In the Overworld, below the local seam (see
+21. In the Overworld, below the local seam (see
     `docs/overworld-nether-climate-sampling.md` for the current seam/
     boundary conventions), stand in a real Nether-biome area with
     `doMobSpawning` on and natural light conditions for several minutes.
@@ -146,7 +155,7 @@ confirmed by the actual game event, not just by eye.
     Piglin, Hoglin, Magma Cube -- see
     `docs/overworld-nether-floor-mobs-and-glowstone.md` for the full
     list) spawn naturally, without forcing/summoning anything.
-20. Confirm ordinary surface Overworld spawns elsewhere on the map are
+22. Confirm ordinary surface Overworld spawns elsewhere on the map are
     unaffected (no Nether mobs spawning above the seam).
 
 ## Reporting
