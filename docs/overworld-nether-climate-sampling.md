@@ -413,3 +413,75 @@ performed real-client/Zippy playtest. Per the brief ("Tayne stages
 Zippy"), actually launching a real client, loading this exact seed/world
 type, and confirming the F3 readouts above in a real game session is
 Tayne's step, not something this implementation PR can close out itself.
+
+## Post-merge follow-up: a real CI shutdown hang, and why `required = false` was not enough
+
+After merge, hosted CI (run 47708312975) hung: all 54 GameTests completed
+cleanly, then "Stopping server" / "Saving players" / "Saving worlds" with
+no further output -- the `ThreadedAnvilChunkStorage: All dimensions are
+saved` line never appeared, and the job was killed by the workflow's own
+2700s timeout (not a JVM crash or OOM).
+
+This slice's own `belowSeamNetherNativeSamplerProducesRealBiomeVariety`
+and `realGenerationBelowSeamDiffersFromOldInheritedSamplerFallback`
+force-generated hundreds of real chunks each (441 and 289 respectively,
+in their first merged revisions) -- far beyond this repo's own
+documented, deliberately-tuned-down safe precedent
+(`GEN_SAMPLE_RADIUS_CHUNKS`, 25 chunks; see
+`docs/overworld-nether-floor-biomes.md`'s "The shutdown deadlock"
+section for the real `ChunkMap#isExistingChunkFull`/POI-write race that
+TOTAL suite chunk volume -- not any individual test's unload-settle-tick
+margin -- was root-caused to drive). **A key correction mid-investigation**:
+marking a GameTest `required = false` only stops a failing assertion from
+blocking CI -- it does NOT stop the test from running. These diagnostics
+were still executing their full chunk-generation work on every default
+CI run even after being demoted to `required = false`.
+
+**The fix, in two parts**:
+
+1. Both tests' own sample grids were shrunk to 25 chunks each (matching
+   the established-safe precedent exactly): `belowSeamNetherNativeSamplerProducesRealBiomeVariety`
+   now checks only the 5 exact, already-discovered coordinates for the 5
+   vanilla Nether biomes (5 chunks) instead of a 441-chunk brute-force
+   scan; `realGenerationBelowSeamDiffersFromOldInheritedSamplerFallback`'s
+   grid step widened from 32 to 128 over the same range (25 chunks
+   instead of 289).
+2. **These two, plus `productionLevelLoadHookPrimesRealNetherNativeSampler`**
+   (dimension create/unload churn, no chunk generation), are now gated
+   behind an opt-in system property, `personalendislands.enableExpensiveDiagnostics`
+   (default `false`), wired through `build.gradle`'s `gameTestServer` run
+   config from a same-named Gradle project property -- the first
+   precedent in this repo for a GameTest that does not run at all by
+   default, distinct from `required = false` (which still runs, just
+   can't fail the build). See `NetherFloorBiomeGameTests#expensiveDiagnosticsEnabled`'s
+   Javadoc for the full mechanism. `seed123OfflineNetherBiomePredictionsCrossCheck`
+   is deliberately NOT gated -- confirmed on its own merits to create no
+   dynamic dimension and force no chunk generation at all, so it cannot
+   contribute to this class of bug.
+
+**Verified locally** (this environment's own execution characteristics
+have differed from the hosted runner before in this repo's history, so
+this is evidence, not a guaranteed reproduction of the hosted hang):
+- Default `./gradlew runGameTestServer` (no opt-in property): 54 tests,
+  exactly the 5 documented pre-existing failures, reached genuine clean
+  shutdown (`ThreadedAnvilChunkStorage: All dimensions are saved`) in
+  6m16s -- confirmed via log that all three gated tests were skipped
+  (`"... skipped (opt-in diagnostic; pass
+  -Ppersonalendislands.enableExpensiveDiagnostics=true to run it)"`),
+  and the ungated `seed123OfflineNetherBiomePredictionsCrossCheck` still
+  ran normally.
+- Opt-in `./gradlew runGameTestServer -Ppersonalendislands.enableExpensiveDiagnostics=true`:
+  all three gated tests actually ran (no skip messages at all) and
+  produced real evidence -- `belowSeamNetherNativeSamplerProducesRealBiomeVariety`
+  confirmed all 5 biomes at their known coordinates;
+  `realGenerationBelowSeamDiffersFromOldInheritedSamplerFallback` found
+  17 of 25 (68%) sparse-grid positions differ from the old approach,
+  consistent with the dense version's 64% -- same suite still reached
+  clean shutdown in 8m48s in this environment.
+- `./gradlew compileJava` and `./gradlew test` (fast no-boot unit tests):
+  both pass, unaffected.
+
+No production biome-source/sampler logic changed in this follow-up --
+this is a test-execution-scope fix only. The prior required GameTest
+suite, the CI guard script, and the real biome-source/sampler logic are
+all untouched.

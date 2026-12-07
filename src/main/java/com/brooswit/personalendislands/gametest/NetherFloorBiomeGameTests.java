@@ -95,6 +95,61 @@ public final class NetherFloorBiomeGameTests {
     private static final Set<ResourceKey<Biome>> VANILLA_NETHER_BIOMES = Set.of(
             Biomes.NETHER_WASTES, Biomes.SOUL_SAND_VALLEY, Biomes.CRIMSON_FOREST, Biomes.WARPED_FOREST, Biomes.BASALT_DELTAS);
 
+    /**
+     * MINECRAFT-609 post-merge follow-up (hosted CI run 47708312975 hung at
+     * shutdown; John's root-cause direction, Jira comment 57494): marking a
+     * GameTest {@code required = false} only stops a failing assertion from
+     * blocking CI -- it does NOT stop the test from actually running. This
+     * slice's own three dimension-creating/chunk-generating diagnostics
+     * ({@link #belowSeamNetherNativeSamplerProducesRealBiomeVariety},
+     * {@link #productionLevelLoadHookPrimesRealNetherNativeSampler},
+     * {@link #realGenerationBelowSeamDiffersFromOldInheritedSamplerFallback})
+     * were still executing their full real-dimension/real-chunk-generation
+     * work on every default {@code ./gradlew runGameTestServer} run even
+     * after being demoted to {@code required = false} -- adding real,
+     * if individually modest, chunk/dimension-lifecycle load on top of this
+     * repo's already-tuned-to-the-edge suite, which is the documented actual
+     * lever behind this class of real {@code ChunkMap#isExistingChunkFull}/
+     * POI-write shutdown race (see
+     * {@code docs/overworld-nether-floor-biomes.md}'s "The shutdown
+     * deadlock" section).
+     *
+     * <p>This is the first precedent in this repo for a GameTest that does
+     * not run at all by default (distinct from {@code required = false},
+     * which still runs but cannot fail the build) -- gated by the
+     * {@code personalendislands.enableExpensiveDiagnostics} system
+     * property, wired through {@code build.gradle}'s {@code gameTestServer}
+     * run config from a Gradle project property of the same name (default
+     * {@code false}). Opt in for an on-demand/manual investigation with
+     * {@code ./gradlew runGameTestServer -Ppersonalendislands.enableExpensiveDiagnostics=true}.
+     * {@link #seed123OfflineNetherBiomePredictionsCrossCheck} is
+     * deliberately NOT gated this way -- confirmed on its own merits to
+     * create no dynamic dimension and force no chunk generation at all
+     * (pure classification against an already-loaded registry), so it
+     * cannot contribute to this class of bug and stays a cheap,
+     * always-on diagnostic.
+     */
+    private static boolean expensiveDiagnosticsEnabled() {
+        return Boolean.getBoolean("personalendislands.enableExpensiveDiagnostics");
+    }
+
+    /**
+     * Skips {@code helper}'s test body entirely (no dynamic dimension, no
+     * chunk generation) unless {@link #expensiveDiagnosticsEnabled()},
+     * logging why. Returns {@code true} if the caller should return
+     * immediately.
+     */
+    private static boolean skipIfExpensiveDiagnosticsDisabled(GameTestHelper helper, String testName) {
+        if (expensiveDiagnosticsEnabled()) {
+            return false;
+        }
+        helper.getLevel().getServer().sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                "[MINECRAFT-609] " + testName + " skipped (opt-in diagnostic; pass "
+                        + "-Ppersonalendislands.enableExpensiveDiagnostics=true to run it)"));
+        helper.succeed();
+        return true;
+    }
+
     private NetherFloorBiomeGameTests() {
     }
 
@@ -237,33 +292,65 @@ public final class NetherFloorBiomeGameTests {
      * happen to fall -- the same reasoning MINECRAFT-606's own predecessor
      * of this test used for its own {@code required = false}. It still
      * always logs its real tally as evidence, same as that predecessor.
+     *
+     * <p><b>Post-merge follow-up (hosted CI run 47708312975): shrunk from a
+     * brute-force 21x21-point (441-chunk), 3-Y-layer grid to 5 targeted
+     * checks at the exact positions a prior run of that dense grid already
+     * found each of the 5 real vanilla Nether biomes at.</b> The dense
+     * version force-generated 441 distinct chunks in this one test alone --
+     * far beyond this repo's own documented, deliberately-tuned-down safe
+     * precedent ({@code GEN_SAMPLE_RADIUS_CHUNKS}, 5x5=25 chunks, shrunk
+     * from an even larger 7x7 specifically to control the TOTAL chunk
+     * volume this whole test suite force-generates -- see that field's own
+     * Javadoc and {@code docs/overworld-nether-floor-biomes.md}'s "The
+     * shutdown deadlock" section for the real
+     * {@code ChunkMap#isExistingChunkFull}/POI-write race this total
+     * volume, not any one test's unload-settle-tick margin, was
+     * root-caused to drive). Post-merge hosted CI genuinely hung at
+     * shutdown (54 tests completed cleanly, then shutdown never reached
+     * "All dimensions are saved," killed by the workflow's own 2700s
+     * timeout) -- consistent with this same total-volume-driven class of
+     * bug recurring, now that this slice's own added tests pushed total
+     * suite volume well past the established safe range. Checking the 5
+     * already-discovered exact coordinates directly (5 chunks, not 441)
+     * preserves the same real evidence -- these are the exact positions
+     * {@code docs/overworld-nether-climate-sampling.md}'s playtest route
+     * already documents -- at a fraction of the chunk cost.
      */
-    @GameTest(template = "empty", timeoutTicks = 800, required = false)
+    @GameTest(template = "empty", timeoutTicks = 400, required = false)
     public static void belowSeamNetherNativeSamplerProducesRealBiomeVariety(GameTestHelper helper) {
+        if (skipIfExpensiveDiagnosticsDisabled(helper, "belowSeamNetherNativeSamplerProducesRealBiomeVariety")) {
+            return;
+        }
         ServerLevel level = loadPresetOverworldTestDimension(helper.getLevel(), "distribution_test");
         try {
-            Map<ResourceKey<Biome>, BlockPos> firstPositionFound = new java.util.LinkedHashMap<>();
-            int sampled = 0;
-            for (int x = -480; x <= 480; x += 48) {
-                for (int z = -480; z <= 480; z += 48) {
-                    for (int y : new int[] {-16, -32, -48}) {
-                        Holder<Biome> biome = realBiomeAt(level, x, y, z);
-                        sampled++;
-                        BlockPos pos = new BlockPos(x, y, z);
-                        biome.unwrapKey().ifPresent(key -> firstPositionFound.putIfAbsent(key, pos));
-                    }
+            record KnownPosition(ResourceKey<Biome> expected, int x, int y, int z) {
+            }
+            List<KnownPosition> knownPositions = List.of(
+                    new KnownPosition(Biomes.NETHER_WASTES, -480, -16, -480),
+                    new KnownPosition(Biomes.CRIMSON_FOREST, -480, -16, -144),
+                    new KnownPosition(Biomes.WARPED_FOREST, -480, -32, 240),
+                    new KnownPosition(Biomes.BASALT_DELTAS, -432, -16, -384),
+                    new KnownPosition(Biomes.SOUL_SAND_VALLEY, -192, -16, -48));
+
+            Map<ResourceKey<Biome>, BlockPos> foundAtExpectedPosition = new java.util.LinkedHashMap<>();
+            for (KnownPosition known : knownPositions) {
+                Holder<Biome> biome = realBiomeAt(level, known.x(), known.y(), known.z());
+                if (biome.is(known.expected())) {
+                    foundAtExpectedPosition.put(known.expected(), new BlockPos(known.x(), known.y(), known.z()));
                 }
             }
 
             helper.getLevel().getServer().sendSystemMessage(
                     net.minecraft.network.chat.Component.literal(
                             "[MINECRAFT-609] belowSeamNetherNativeSamplerProducesRealBiomeVariety levelSeed=" + level.getSeed()
-                                    + " sampled=" + sampled + " distinctNetherBiomesWithFirstPosition=" + firstPositionFound));
+                                    + " checked=" + knownPositions.size() + " confirmedAtExpectedPosition=" + foundAtExpectedPosition));
 
-            if (firstPositionFound.size() < 2) {
+            if (foundAtExpectedPosition.size() < 2) {
                 throw new GameTestAssertException(
-                        "Below-seam biome distribution degenerated to " + firstPositionFound.size() + " distinct real "
-                                + "Nether biome(s) across " + sampled + " samples: " + firstPositionFound.keySet()
+                        "Below-seam biome distribution degenerated: only " + foundAtExpectedPosition.size() + " of "
+                                + knownPositions.size() + " previously-discovered positions still resolved to their "
+                                + "expected real Nether biome: " + foundAtExpectedPosition.keySet()
                                 + " -- the Nether-native climate sampler is expected to produce real variety "
                                 + "(see docs/overworld-nether-climate-sampling.md for the real tally this grid "
                                 + "produced when this test was written)");
@@ -391,6 +478,9 @@ public final class NetherFloorBiomeGameTests {
      */
     @GameTest(template = "empty", timeoutTicks = 400, required = false)
     public static void productionLevelLoadHookPrimesRealNetherNativeSampler(GameTestHelper helper) {
+        if (skipIfExpensiveDiagnosticsDisabled(helper, "productionLevelLoadHookPrimesRealNetherNativeSampler")) {
+            return;
+        }
         ServerLevel level = loadPresetOverworldTestDimensionWithoutPriming(helper.getLevel(), "level_load_hook_test");
         try {
             if (!(level.getChunkSource().getGenerator() instanceof NoiseBasedChunkGenerator generator)
@@ -467,9 +557,33 @@ public final class NetherFloorBiomeGameTests {
      * ANY new required GameTest, however useful as a regression proof,
      * including this one): still a real, logged diagnostic, just not a CI
      * gate.
+     *
+     * <p><b>Post-merge follow-up (hosted CI run 47708312975): grid shrunk
+     * from step 32 over +/-256 (17x17=289 distinct forced chunks) to step
+     * 128 over the same range (5x5=25 chunks).</b> 289 chunks in this one
+     * test was far beyond this repo's own documented, deliberately-tuned
+     * safe precedent ({@code GEN_SAMPLE_RADIUS_CHUNKS}, 25 chunks -- see
+     * that field's Javadoc and {@code docs/overworld-nether-floor-biomes.md}'s
+     * "The shutdown deadlock" section for the real
+     * {@code ChunkMap#isExistingChunkFull}/POI-write race TOTAL suite
+     * chunk volume, not any one test's unload-settle-tick margin, was
+     * root-caused to drive). Post-merge hosted CI hung at shutdown (all 54
+     * tests completed cleanly, then shutdown never reached "All dimensions
+     * are saved," killed by the workflow's own timeout) -- this test's own
+     * 289-chunk footprint, stacked on top of
+     * {@code belowSeamNetherNativeSamplerProducesRealBiomeVariety}'s own
+     * (separately shrunk) footprint, pushed this slice's total added
+     * volume far past that established safe range. 25 chunks (this
+     * repo's own proven-safe number) comfortably still finds real
+     * differences: the dense 289-sample version found differences at 186
+     * positions (64%), so a 25-point sparse sample is overwhelmingly
+     * likely to still find several.
      */
-    @GameTest(template = "empty", timeoutTicks = 800, required = false)
+    @GameTest(template = "empty", timeoutTicks = 400, required = false)
     public static void realGenerationBelowSeamDiffersFromOldInheritedSamplerFallback(GameTestHelper helper) {
+        if (skipIfExpensiveDiagnosticsDisabled(helper, "realGenerationBelowSeamDiffersFromOldInheritedSamplerFallback")) {
+            return;
+        }
         ServerLevel level = loadPresetOverworldTestDimension(helper.getLevel(), "fix_verification_test");
         try {
             RegistryAccess registryAccess = level.getServer().registryAccess();
@@ -481,8 +595,8 @@ public final class NetherFloorBiomeGameTests {
             int differences = 0;
             int sampled = 0;
             String firstDifference = null;
-            for (int x = -256; x <= 256; x += 32) {
-                for (int z = -256; z <= 256; z += 32) {
+            for (int x = -256; x <= 256; x += 128) {
+                for (int z = -256; z <= 256; z += 128) {
                     int y = -24;
                     sampled++;
                     Holder<Biome> realBiome = realBiomeAt(level, x, y, z);
