@@ -17,11 +17,11 @@ public class PersonalEndIslandsMod {
         ModBiomeSources.register(modEventBus);
         ModDensityFunctions.register(modEventBus);
         ModChunkGenerators.register(modEventBus);
+        ModStructureTypes.register(modEventBus);
         NeoForge.EVENT_BUS.register(PlayerEventHandler.class);
         NeoForge.EVENT_BUS.register(IslandMobSpawnHandler.class);
         NeoForge.EVENT_BUS.register(NetherFloorMobSpawnHandler.class);
         NeoForge.EVENT_BUS.register(NetherFloorGlowstoneHandler.class);
-        NeoForge.EVENT_BUS.register(NetherFloorRuinHandler.class);
         NeoForge.EVENT_BUS.register(NetherFloorBedrockFloorHandler.class);
         NeoForge.EVENT_BUS.register(NetherFloorZombificationHandler.class);
         NeoForge.EVENT_BUS.register(NetherFloorNetherClimate.class);

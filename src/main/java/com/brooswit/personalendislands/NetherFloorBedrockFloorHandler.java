@@ -51,8 +51,9 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * server that stopped) before its turn in that drain came up would never
  * be reconsidered -- permanently leaving its floor open, which review
  * correctly flagged as unacceptable for this required safety guarantee
- * (unlike {@link NetherFloorRuinHandler}'s accepted "rare, non-essential
- * structure" trade-off of the same shape).
+ * (unlike the former MINECRAFT-606 ruin handler's accepted "rare,
+ * non-essential structure" trade-off of the same shape, before it was
+ * removed by MINECRAFT-613).
  *
  * <p>The fix uses {@link ModAttachments#NETHER_FLOOR_BEDROCK_SEAL_PENDING},
  * a durable per-chunk flag serialized with the chunk itself, but with the
@@ -71,7 +72,8 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  *
  * <p>Decoration is still deferred from {@link ChunkEvent.Load} to a later
  * {@link LevelTickEvent.Post}, same chunk-loading-deadlock reasoning as
- * {@link NetherFloorGlowstoneHandler} and {@link NetherFloorRuinHandler}.
+ * {@link NetherFloorGlowstoneHandler} (and the former MINECRAFT-606 ruin
+ * handler, before it was removed by MINECRAFT-613).
  */
 public final class NetherFloorBedrockFloorHandler {
 

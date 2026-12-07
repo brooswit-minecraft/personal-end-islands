@@ -474,7 +474,7 @@ public final class NetherFloorBiomeGameTests {
      * wiring in {@code PersonalEndIslandsMod}'s constructor) is reached
      * during a real dedicated-server boot -- that is standard, unmodified
      * NeoForge mod-loading machinery this repo already depends on
-     * throughout (every other handler in this mod -- glowstone, ruin,
+     * throughout (every other handler in this mod -- glowstone,
      * zombification, mob spawns -- uses the identical
      * {@code NeoForge.EVENT_BUS.register(Handler.class)} pattern, already
      * exercised for real in production), not something this slice
@@ -866,10 +866,14 @@ public final class NetherFloorBiomeGameTests {
 
     // --- Real production-generation evidence (review follow-up: metadata checks above are not enough) ---
     //
-    // The tests below exercise the real registered event handlers
-    // (NetherFloorRuinHandler, NetherFloorGlowstoneHandler) via the exact
-    // same ChunkEvent.Load/LevelTickEvent.Post events vanilla's own chunk
-    // loading fires, and the real NaturalSpawner via a real, unforced
+    // The tests below exercise the real registered event handler
+    // (NetherFloorGlowstoneHandler) via the exact same
+    // ChunkEvent.Load/LevelTickEvent.Post events vanilla's own chunk
+    // loading fires, the real registered MINECRAFT-613 preset-local
+    // structures (fortress/bastion/nether_fossil/ruined_portal_nether) via
+    // ordinary forced ChunkStatus.FULL generation (structures need no
+    // event-posting of their own -- they generate synchronously as part of
+    // chunk generation), and the real NaturalSpawner via a real, unforced
     // Normal-Survival FakePlayer run -- same proven technique
     // NetherFloorSpawnsGameTests (MINECRAFT-605) established -- rather than
     // only inspecting biome/spawn-candidate metadata.
@@ -903,7 +907,7 @@ public final class NetherFloorBiomeGameTests {
                 NeoForge.EVENT_BUS.post(new ChunkEvent.Load(chunk, true));
             }
         }
-        int drainTicks = chunkPositions.size() * 2 + 64; // two handlers (ruin + glowstone) share one queue slot per tick each
+        int drainTicks = chunkPositions.size() * 2 + 64; // MINECRAFT-613: only glowstone is event-driven now; the ruin handler this margin also covered was removed
         for (int i = 0; i < drainTicks; i++) {
             NeoForge.EVENT_BUS.post(new LevelTickEvent.Post(() -> true, level));
         }
@@ -950,24 +954,27 @@ public final class NetherFloorBiomeGameTests {
     }
 
     /**
-     * Real-generation evidence for soul sand, natural glowstone, the
-     * harvestable Nether wart patch, and the Nether-brick ruin's spawner --
-     * all driven by the real registered chunk-load handlers over a real
-     * 11x11-chunk area, not a hand-placed block or a metadata-only check.
+     * Real-generation evidence for soul sand and natural glowstone below
+     * the seam -- driven by the real registered chunk-load handlers over a
+     * real 11x11-chunk area, not a hand-placed block or a metadata-only
+     * check. MINECRAFT-613 removed the hand-placed Nether-brick ruin this
+     * test used to also check for (nether_wart/spawner/nether_bricks);
+     * real-structure generation evidence now lives in {@link
+     * #realGenerationProducesNetherFloorStructuresBelowSeam}.
      */
     @GameTest(template = "empty", timeoutTicks = 800)
-    public static void realGenerationProducesSoulSandWartGlowstoneAndRuinBelowSeam(GameTestHelper helper) {
+    public static void realGenerationProducesSoulSandAndGlowstoneBelowSeam(GameTestHelper helper) {
         ServerLevel level = loadPresetOverworldTestDimension(helper.getLevel(), "real_gen_test");
         // Jira follow-up (comment 57382): this test force-generates an 11x11 chunk grid --
         // real, substantial chunk data that must otherwise sit dirty in this throwaway
         // dimension until the whole GameTestServer process finally shuts down (see
         // NetherFloorSpawnsGameTests#unloadTestDimension's Javadoc for the real shutdown
         // hang this class of leak caused). Discard it as soon as this test is done.
-        realGenerationProducesSoulSandWartGlowstoneAndRuinBelowSeamImpl(helper, level);
+        realGenerationProducesSoulSandAndGlowstoneBelowSeamImpl(helper, level);
         succeedAfterUnload(helper, helper.getLevel().getServer(), level);
     }
 
-    private static void realGenerationProducesSoulSandWartGlowstoneAndRuinBelowSeamImpl(GameTestHelper helper, ServerLevel level) {
+    private static void realGenerationProducesSoulSandAndGlowstoneBelowSeamImpl(GameTestHelper helper, ServerLevel level) {
         int minY = level.getMinBuildHeight();
         // MINECRAFT-608/612: the Nether-floor band's ceiling is a contour, up
         // to the configured (default Y=0) upper bound on some columns --
@@ -979,13 +986,8 @@ public final class NetherFloorBiomeGameTests {
 
         BlockPos soulSandPos = firstBlockPos(level, chunkPositions, minY, maxYExclusive, Blocks.SOUL_SAND);
         BlockPos glowstonePos = firstBlockPos(level, chunkPositions, minY, maxYExclusive, Blocks.GLOWSTONE);
-        BlockPos netherWartPos = firstBlockPos(level, chunkPositions, minY, maxYExclusive, Blocks.NETHER_WART);
-        BlockPos spawnerPos = firstBlockPos(level, chunkPositions, minY, maxYExclusive, Blocks.SPAWNER);
         boolean soulSand = soulSandPos != null;
         boolean glowstone = glowstonePos != null;
-        boolean netherWart = netherWartPos != null;
-        boolean spawner = spawnerPos != null;
-        boolean netherBricks = regionHasBlock(level, chunkPositions, minY, maxYExclusive, Blocks.NETHER_BRICKS);
 
         // Real, reproducible coordinates for a human playtest route: this dynamic test dimension's
         // own level.getSeed() (logged below) plus these exact block positions is a genuinely verified
@@ -993,10 +995,9 @@ public final class NetherFloorBiomeGameTests {
         // docs/overworld-nether-floor-biomes.md's playtest-route section for why a human-chosen seed
         // like 606606606 cannot be pinned to exact coordinates without actually generating that seed.
         helper.getLevel().getServer().sendSystemMessage(net.minecraft.network.chat.Component.literal(
-                "[MINECRAFT-606] realGenerationProducesSoulSandWartGlowstoneAndRuinBelowSeam levelSeed=" + level.getSeed()
+                "[MINECRAFT-606] realGenerationProducesSoulSandAndGlowstoneBelowSeam levelSeed=" + level.getSeed()
                         + " over " + chunkPositions.size() + " chunks: soulSand=" + soulSand + "@" + soulSandPos
-                        + " glowstone=" + glowstone + "@" + glowstonePos + " netherWart(ruin)=" + netherWart + "@" + netherWartPos
-                        + " ruinSpawner=" + spawner + "@" + spawnerPos + " ruinNetherBricks=" + netherBricks));
+                        + " glowstone=" + glowstone + "@" + glowstonePos));
 
         StringBuilder missing = new StringBuilder();
         if (!soulSand) {
@@ -1005,26 +1006,13 @@ public final class NetherFloorBiomeGameTests {
         if (!glowstone) {
             missing.append("glowstone ");
         }
-        if (!netherWart) {
-            missing.append("nether_wart(ruin) ");
-        }
-        if (!spawner) {
-            missing.append("ruin_spawner ");
-        }
-        if (!netherBricks) {
-            missing.append("ruin_nether_bricks ");
-        }
         if (missing.length() > 0) {
-            throw new GameTestAssertException(
-                    "Real generation over an 11x11 chunk sample below the seam did not produce: " + missing
-                            + "-- the ruin is probabilistic (1-in-6 eligible chunks, deterministic per world seed), "
-                            + "so a missing ruin-only signal (nether_wart/ruin_spawner/ruin_nether_bricks) on an unlucky "
-                            + "seed is a real possibility, not necessarily a regression; re-run or widen the sample.");
+            throw new GameTestAssertException("Real generation over an 11x11 chunk sample below the seam did not produce: " + missing);
         }
     }
 
     @GameTest(template = "empty", timeoutTicks = 800)
-    public static void realGenerationNeverProducesRuinOrGlowstoneAboveSeam(GameTestHelper helper) {
+    public static void realGenerationNeverProducesGlowstoneOrNetherStructuresAboveSeam(GameTestHelper helper) {
         ServerLevel level = loadPresetOverworldTestDimension(helper.getLevel(), "real_gen_control_test");
         try {
             List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
@@ -1036,6 +1024,10 @@ public final class NetherFloorBiomeGameTests {
             // the +/-6 contour band (e.g. decoration still keyed off a flat
             // Y=0 somewhere in that band). Check every actual found block
             // directly against its own column's local seamHeight instead.
+            // MINECRAFT-613: SPAWNER/NETHER_WART are now produced by the
+            // real fortress structure (not the removed hand-placed ruin) --
+            // this negative control still applies unchanged to whichever
+            // handler/structure produces them.
             List<BlockPos> toCheck = new ArrayList<>();
             toCheck.addAll(allBlockPositions(level, chunkPositions, level.getMinBuildHeight(), level.getMaxBuildHeight(), Blocks.GLOWSTONE));
             toCheck.addAll(allBlockPositions(level, chunkPositions, level.getMinBuildHeight(), level.getMaxBuildHeight(), Blocks.SPAWNER));

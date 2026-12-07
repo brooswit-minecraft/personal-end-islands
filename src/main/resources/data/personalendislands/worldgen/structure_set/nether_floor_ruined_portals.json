@@ -1,0 +1,14 @@
+{
+  "placement": {
+    "type": "minecraft:random_spread",
+    "salt": 61382919,
+    "separation": 15,
+    "spacing": 40
+  },
+  "structures": [
+    {
+      "structure": "personalendislands:nether_floor_ruined_portal_nether",
+      "weight": 1
+    }
+  ]
+}
