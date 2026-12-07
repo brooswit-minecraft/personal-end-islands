@@ -11,7 +11,7 @@ here removes or weakens it yet.**
 
 ## What the gate currently protects
 
-44 `@GameTest` methods across 5 files under
+48 `@GameTest` methods across 5 files under
 `src/main/java/.../gametest/`, all run inside one booted
 `runGameTestServer` process:
 
