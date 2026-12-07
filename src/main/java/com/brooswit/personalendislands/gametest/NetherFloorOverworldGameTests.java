@@ -299,19 +299,35 @@ public final class NetherFloorOverworldGameTests {
         ServerLevel ours = loadTerrainTestDimension(helper.getLevel());
         ServerLevel vanilla = loadVanillaOverworldTestDimension(helper.getLevel());
 
+        // MINECRAFT-612: a fixed Y=-40..-8 absolute range assumed the old
+        // fixed +/-6 seam amplitude, where that whole band was guaranteed
+        // below ANY column's seam. The new default (-64, 0) range's seam
+        // can sit anywhere in that interval depending on the column, so a
+        // fixed absolute range can land above a given column's own local
+        // seam (Overworld-shaped there) -- sample a fixed depth below each
+        // column's OWN seam instead, same technique
+        // boundaryAdjacentYMinus1AndMinus2UseNetherShape already uses.
         int sampleCount = 0;
         int differingCount = 0;
+        int minBuildY = ours.getMinBuildHeight();
         for (int x = 0; x < 64; x += 8) {
             for (int z = 0; z < 64; z += 8) {
-                for (int y = -40; y <= -8; y += 4) {
-                    boolean oursSolid = !realBlockAt(ours, x, y, z).isAir();
-                    boolean vanillaSolid = !realBlockAt(vanilla, x, y, z).isAir();
-                    sampleCount++;
-                    if (oursSolid != vanillaSolid) {
-                        differingCount++;
-                    }
+                double seam = NetherFloorOverworldPreset.seamHeight(ours, x, z);
+                int y = (int) Math.floor(seam) - BIOME_BLEND_SAFETY_MARGIN_BLOCKS;
+                if (y < minBuildY) {
+                    continue;
+                }
+                boolean oursSolid = !realBlockAt(ours, x, y, z).isAir();
+                boolean vanillaSolid = !realBlockAt(vanilla, x, y, z).isAir();
+                sampleCount++;
+                if (oursSolid != vanillaSolid) {
+                    differingCount++;
                 }
             }
+        }
+
+        if (sampleCount == 0) {
+            throw new GameTestAssertException("No column had enough below-seam room for a valid sample");
         }
 
         // A handful of coincidental matches/mismatches is expected noise;
@@ -418,16 +434,25 @@ public final class NetherFloorOverworldGameTests {
      * decision is Nether even though the raw probe {@code -2} sits above
      * -3.085 -- not a bug, just quart-cell quantization, but it means a
      * probe offset has to be exactly quart-aligned to avoid this kind of
-     * anchor/probe mismatch. {@link #ABOVE_PROBE_Y} (0) and
-     * {@link #BELOW_PROBE_Y} (-4) are both already quart-aligned (their
-     * own anchor equals themselves exactly), so the thresholds below are
-     * exactly the values that make the real {@code isBelowSeam} formula
-     * (anchor {@code <} seam) land on the expected side with no rounding
-     * ambiguity at all -- still fails immediately under the prior
-     * flat-Y=0 rule (old: y=0 is Overworld, y=-4 is Nether, unconditionally).
+     * anchor/probe mismatch. {@link #ABOVE_PROBE_Y} and
+     * {@link #BELOW_PROBE_Y} are both quart-aligned (their own anchor
+     * equals themselves exactly), so the thresholds below are exactly the
+     * values that make the real {@code isBelowSeam} formula (anchor
+     * {@code <} seam) land on the expected side with no rounding ambiguity
+     * at all -- still fails immediately under the prior flat-Y=0 rule.
+     *
+     * <p>MINECRAFT-612: these were originally {@code 0}/{@code -4} against
+     * a fixed +/-6 seam amplitude around Y=0, where "seam &gt;= 0" and
+     * "seam &lt;= -4" were both common across a modest sample. The default
+     * bounds now span the full {@code (DEFAULT_LOWER_Y, DEFAULT_UPPER_Y)} =
+     * (-64, 0) range, whose midpoint is -32, not 0 -- "seam &gt;= 0" is
+     * now only reachable at the extreme {@code continentalness == 1.0},
+     * essentially never sampled in practice (confirmed: a real hosted run
+     * found zero qualifying columns). The thresholds/probes below are
+     * re-centered on the new default midpoint instead.
      */
-    private static final int ABOVE_PROBE_Y = 0;
-    private static final int BELOW_PROBE_Y = -4;
+    private static final int ABOVE_PROBE_Y = -16;
+    private static final int BELOW_PROBE_Y = -48;
 
     private static boolean isNetherBiomeAt(BiomeSource biomeSource, Climate.Sampler sampler, int x, int y, int z) {
         Holder<Biome> biome = biomeSource.getNoiseBiome(QuartPos.fromBlock(x), QuartPos.fromBlock(y), QuartPos.fromBlock(z), sampler);
@@ -443,9 +468,10 @@ public final class NetherFloorOverworldGameTests {
         // Exactly the thresholds that make the real isBelowSeam formula
         // (quart anchor < seam) land on the expected side at the
         // quart-aligned probes above, with no rounding ambiguity: anchor
-        // 0 < seam needs seam > 0; anchor -4 >= seam needs seam <= -4.
-        double raisedThreshold = 0.0;
-        double loweredThreshold = -4.0;
+        // ABOVE_PROBE_Y < seam needs seam > ABOVE_PROBE_Y; anchor
+        // BELOW_PROBE_Y >= seam needs seam <= BELOW_PROBE_Y.
+        double raisedThreshold = ABOVE_PROBE_Y;
+        double loweredThreshold = BELOW_PROBE_Y;
         boolean foundRaised = false;
         boolean foundLowered = false;
         int checked = 0;

@@ -114,16 +114,40 @@ public final class NetherFloorZombificationGameTests {
         }
     }
 
+    /**
+     * MINECRAFT-612: a fixed (0,-20,0) probe assumed the old fixed +/-6
+     * seam amplitude, where Y=-20 was guaranteed below ANY column's seam.
+     * The default bounds now span the full (-64, 0) range, so column
+     * (0,0)'s own seam can sit anywhere in it -- find a column with real
+     * below-seam room instead of assuming a fixed probe stays valid
+     * everywhere.
+     */
+    private static BlockPos findRobustBelowSeamProbe(ServerLevel level, int marginBelowSeam) {
+        int minY = level.getMinBuildHeight();
+        for (int x = 0; x < 512; x += 16) {
+            for (int z = 0; z < 512; z += 16) {
+                double seam = NetherFloorOverworldPreset.seamHeight(level, x, z);
+                int y = (int) Math.floor(seam) - marginBelowSeam;
+                if (y >= minY + 4) {
+                    return new BlockPos(x, y, z);
+                }
+            }
+        }
+        throw new GameTestAssertException(
+                "No column found with at least " + marginBelowSeam + " blocks of below-seam room in a 512x512 sample");
+    }
+
     @GameTest(template = "empty", timeoutTicks = 100)
     public static void hoglinBelowSeamDoesNotConvertButDoesAboveAndInVanillaOverworld(GameTestHelper helper) {
         ServerLevel preset = loadPresetOverworldTestDimension(helper.getLevel(), "zombification_preset_test");
         ServerLevel vanilla = loadVanillaOverworldTestDimension(helper.getLevel());
         try {
-            if (!NetherFloorOverworldPreset.isActiveBelowZero(preset, 0, -20, 0)) {
-                throw new GameTestAssertException("Test setup invalid: Y=-20 is not reported as below the seam in the preset test dimension");
+            BlockPos belowSeamProbe = findRobustBelowSeamProbe(preset, 20);
+            if (!NetherFloorOverworldPreset.isActiveBelowZero(preset, belowSeamProbe.getX(), belowSeamProbe.getY(), belowSeamProbe.getZ())) {
+                throw new GameTestAssertException("Test setup invalid: " + belowSeamProbe + " is not reported as below the seam in the preset test dimension");
             }
 
-            Hoglin belowSeam = spawnAdultHoglin(preset, new BlockPos(0, -20, 0));
+            Hoglin belowSeam = spawnAdultHoglin(preset, belowSeamProbe);
             Hoglin aboveSeam = spawnAdultHoglin(preset, new BlockPos(0, 80, 0));
             Hoglin vanillaOverworld = spawnAdultHoglin(vanilla, new BlockPos(0, 80, 0));
 

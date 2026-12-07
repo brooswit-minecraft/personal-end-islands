@@ -10,6 +10,8 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.event.level.ChunkEvent;
 import net.neoforged.neoforge.event.tick.LevelTickEvent;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
@@ -79,19 +81,64 @@ public final class NetherFloorBedrockFloorHandler {
     private NetherFloorBedrockFloorHandler() {
     }
 
+    /**
+     * Pure state-transition core of {@link #onChunkLoad}, with no
+     * {@code ChunkAccess}/registry/engine dependency at all -- lets the
+     * durable seal-pending state machine be unit tested with injected
+     * booleans (no server/GameTestServer boot). See
+     * {@code NetherFloorBedrockSealStateTest} for the full new/pending/
+     * already-sealed/no-retrofit matrix.
+     *
+     * @param isNewChunk      {@code ChunkEvent.Load#isNewChunk()} -- true only the one time this chunk is first generated.
+     * @param currentlyPending the chunk's current {@link ModAttachments#NETHER_FLOOR_BEDROCK_SEAL_PENDING} value.
+     * @return the durable flag's new value, and whether this load should (re-)queue a seal attempt (always identical: queue iff the flag ends up true).
+     */
+    public static boolean shouldMarkPendingAndQueue(boolean isNewChunk, boolean currentlyPending) {
+        // isNewChunk: freshly generated, always needs sealing regardless of
+        // the (irrelevant, default-false) existing flag value.
+        // !isNewChunk && currentlyPending: a prior attempt was queued but
+        // never completed (unload/restart before its tick turn) -- retry.
+        // !isNewChunk && !currentlyPending: a pre-feature chunk, or one
+        // already successfully sealed -- never touched (no retrofit).
+        return isNewChunk || currentlyPending;
+    }
+
+    /**
+     * Pure enumeration of the 256 world-column floor positions a single
+     * chunk's {@link #sealFloor} sweeps, with no level/registry dependency
+     * -- lets "every one of the 256 cells, regardless of chunk position"
+     * be unit tested without booting Minecraft. Chunks never share a
+     * world column, so sealing every chunk's own 256 columns in full
+     * already seals every seam between neighbors with no extra logic --
+     * see {@code NetherFloorBedrockSealStateTest} for a direct check of
+     * that disjointness between two adjacent chunks.
+     */
+    public static List<BlockPos> floorColumns(ChunkPos chunkPos, int floorY) {
+        List<BlockPos> columns = new ArrayList<>(256);
+        for (int dx = 0; dx < 16; dx++) {
+            for (int dz = 0; dz < 16; dz++) {
+                columns.add(new BlockPos(chunkPos.getMinBlockX() + dx, floorY, chunkPos.getMinBlockZ() + dz));
+            }
+        }
+        return columns;
+    }
+
     @SubscribeEvent
     public static void onChunkLoad(ChunkEvent.Load event) {
         if (!(event.getLevel() instanceof ServerLevel level) || !NetherFloorOverworldPreset.isNetherFloorOverworld(level)) {
             return;
         }
         ChunkAccess chunk = event.getChunk();
+        boolean currentlyPending = chunk.getData(ModAttachments.NETHER_FLOOR_BEDROCK_SEAL_PENDING);
+        boolean shouldQueue = shouldMarkPendingAndQueue(event.isNewChunk(), currentlyPending);
+        if (!shouldQueue) {
+            return;
+        }
         if (event.isNewChunk()) {
             // The only moment a chunk is ever marked pending: never on an
             // ordinary later load of an already-existing (pre-feature or
             // already-sealed) chunk.
             chunk.setData(ModAttachments.NETHER_FLOOR_BEDROCK_SEAL_PENDING, Boolean.TRUE);
-        } else if (!chunk.getData(ModAttachments.NETHER_FLOOR_BEDROCK_SEAL_PENDING)) {
-            return;
         }
         ChunkPos pos = chunk.getPos();
         Set<ChunkPos> queued = QUEUED.computeIfAbsent(level, l -> ConcurrentHashMap.newKeySet());
@@ -124,14 +171,10 @@ public final class NetherFloorBedrockFloorHandler {
     }
 
     private static void sealFloor(ServerLevel level, LevelChunk chunk) {
-        ChunkPos chunkPos = chunk.getPos();
         int floorY = level.getMinBuildHeight();
-        for (int dx = 0; dx < 16; dx++) {
-            for (int dz = 0; dz < 16; dz++) {
-                BlockPos floor = new BlockPos(chunkPos.getMinBlockX() + dx, floorY, chunkPos.getMinBlockZ() + dz);
-                if (!level.getBlockState(floor).is(Blocks.BEDROCK)) {
-                    level.setBlock(floor, Blocks.BEDROCK.defaultBlockState(), 3);
-                }
+        for (BlockPos floor : floorColumns(chunk.getPos(), floorY)) {
+            if (!level.getBlockState(floor).is(Blocks.BEDROCK)) {
+                level.setBlock(floor, Blocks.BEDROCK.defaultBlockState(), 3);
             }
         }
         chunk.setData(ModAttachments.NETHER_FLOOR_BEDROCK_SEAL_PENDING, Boolean.FALSE);

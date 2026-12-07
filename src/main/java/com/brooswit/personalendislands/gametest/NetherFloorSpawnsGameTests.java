@@ -146,6 +146,30 @@ public final class NetherFloorSpawnsGameTests {
         return loadDynamicTestDimension(overworld, NoiseGeneratorSettings.OVERWORLD, vanillaOverworldBiomeSource(overworld), "spawn_vanilla_test");
     }
 
+    /**
+     * MINECRAFT-612: a fixed probe Y can no longer be assumed below every
+     * column's own local seam now that the default bounds span the full
+     * (-64, 0) range (not a fixed +/-6 amplitude around Y=0) -- scans for
+     * a column whose own seam actually leaves at least {@code marginBelowSeam}
+     * blocks of room below it, then returns a point that deep below that
+     * column's own seam, same technique the glowstone/ruin handlers
+     * already use for real placement.
+     */
+    private static BlockPos findRobustBelowSeamProbe(ServerLevel level, int marginBelowSeam) {
+        int minY = level.getMinBuildHeight();
+        for (int x = 0; x < 512; x += 16) {
+            for (int z = 0; z < 512; z += 16) {
+                double seam = NetherFloorOverworldPreset.seamHeight(level, x, z);
+                int y = (int) Math.floor(seam) - marginBelowSeam;
+                if (y >= minY + 4) {
+                    return new BlockPos(x, y, z);
+                }
+            }
+        }
+        throw new GameTestAssertException(
+                "No column found with at least " + marginBelowSeam + " blocks of below-seam room in a 512x512 sample");
+    }
+
     private static List<ResourceLocation> entityTypeIds(List<MobSpawnSettings.SpawnerData> entries) {
         return entries.stream().map(data -> BuiltInRegistries.ENTITY_TYPE.getKey(data.type)).toList();
     }
@@ -156,8 +180,15 @@ public final class NetherFloorSpawnsGameTests {
     public static void belowZeroInPresetAddsNetherWastesMonsters(GameTestHelper helper) {
         ServerLevel level = loadTerrainTestDimension(helper.getLevel());
         try {
+            // MINECRAFT-612: a fixed (0,-10,0) probe assumed the old fixed
+            // +/-6 seam amplitude, where Y=-10 was guaranteed below ANY
+            // column's seam. The default bounds now span the full
+            // (-64, 0) range, so column (0,0)'s own seam can sit anywhere
+            // in it -- find a column with real below-seam room instead of
+            // assuming a fixed probe stays valid everywhere.
+            BlockPos probe = findRobustBelowSeamProbe(level, 10);
             LevelEvent.PotentialSpawns event = new LevelEvent.PotentialSpawns(
-                    level, MobCategory.MONSTER, new BlockPos(0, -10, 0), WeightedRandomList.create());
+                    level, MobCategory.MONSTER, probe, WeightedRandomList.create());
             NeoForge.EVENT_BUS.post(event);
 
             List<ResourceLocation> added = entityTypeIds(event.getSpawnerDataList());
@@ -366,8 +397,14 @@ public final class NetherFloorSpawnsGameTests {
     public static void glowstoneCeilingRangeTracksLocalSeamDeterministically(GameTestHelper helper) {
         ServerLevel level = loadTerrainTestDimension(helper.getLevel());
         int minY = level.getMinBuildHeight();
-        double raisedThreshold = 3;
-        double loweredThreshold = -3;
+        // MINECRAFT-612: these were originally +/-3 against a fixed +/-6
+        // seam amplitude around Y=0. The default bounds now span the full
+        // (DEFAULT_LOWER_Y, DEFAULT_UPPER_Y) = (-64, 0) range, whose
+        // midpoint is -32, not 0 -- both the thresholds and the "strictly
+        // above/below" baseline below are re-centered on that midpoint.
+        double midpoint = (NetherFloorOverworldPreset.DEFAULT_LOWER_Y + NetherFloorOverworldPreset.DEFAULT_UPPER_Y) / 2.0;
+        double raisedThreshold = midpoint + 16.0;
+        double loweredThreshold = midpoint - 16.0;
         boolean foundRaised = false;
         boolean foundLowered = false;
 
@@ -392,18 +429,19 @@ public final class NetherFloorSpawnsGameTests {
                 int actualCeiling = minY + 4 + range;
                 // The real regression check: under the prior flat rule the
                 // ceiling was the constant 0 for every column. A raised
-                // column's ceiling must come out strictly ABOVE 0, and a
-                // lowered column's strictly BELOW 0 -- either direction
-                // fails immediately against the old flat-0 ceiling.
-                if (isRaisedCandidate && actualCeiling <= 0) {
+                // column's ceiling must come out strictly above the
+                // default range's own midpoint, and a lowered column's
+                // strictly below it -- either direction fails immediately
+                // against a ceiling that never actually tracks the seam.
+                if (isRaisedCandidate && actualCeiling <= midpoint) {
                     throw new GameTestAssertException(
                             "At (" + x + "," + z + "), seamHeight=" + seam + " (raised) but belowSeamRange implies a ceiling of "
-                                    + actualCeiling + ", not strictly above the old flat Y=0 ceiling");
+                                    + actualCeiling + ", not strictly above the default range's own midpoint " + midpoint);
                 }
-                if (isLoweredCandidate && actualCeiling >= 0) {
+                if (isLoweredCandidate && actualCeiling >= midpoint) {
                     throw new GameTestAssertException(
                             "At (" + x + "," + z + "), seamHeight=" + seam + " (lowered) but belowSeamRange implies a ceiling of "
-                                    + actualCeiling + ", not strictly below the old flat Y=0 ceiling");
+                                    + actualCeiling + ", not strictly below the default range's own midpoint " + midpoint);
                 }
                 if (isRaisedCandidate) {
                     foundRaised = true;

@@ -237,9 +237,20 @@ public final class NetherFloorBiomeGameTests {
         try {
             int sampled = 0;
             Set<ResourceKey<Biome>> distinctFound = new HashSet<>();
+            // MINECRAFT-612: fixed absolute probes (-8/-24/-40) assumed the
+            // old fixed +/-6 seam amplitude, where they were guaranteed
+            // below ANY column's seam. The default bounds now span the
+            // full (-64, 0) range, so a fixed absolute Y can land above a
+            // given column's own local seam -- probe a fixed depth below
+            // each column's OWN seam instead.
             for (int x = 0; x < 64; x += 16) {
                 for (int z = 0; z < 64; z += 16) {
-                    for (int y = -8; y >= -40; y -= 16) {
+                    double seam = NetherFloorOverworldPreset.seamHeight(level, x, z);
+                    for (int offsetBelowSeam : new int[] {8, 24, 40}) {
+                        int y = (int) Math.floor(seam) - offsetBelowSeam;
+                        if (y < level.getMinBuildHeight()) {
+                            continue;
+                        }
                         Holder<Biome> biome = realBiomeAt(level, x, y, z);
                         sampled++;
                         ResourceKey<Biome> key = biome.unwrapKey().orElse(null);
