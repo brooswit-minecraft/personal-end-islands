@@ -470,6 +470,15 @@ public final class NetherFloorSpawnsGameTests {
      * local {@link NetherFloorOverworldPreset#seamHeight} -- the real,
      * deterministic, contour-relative invariant -- instead of a shared
      * flat Y=0 (which the handler no longer even uses).
+     *
+     * <p>MINECRAFT-612 review follow-up: {@code findAllGlowstone} below
+     * scans the full {@code [level.getMinBuildHeight(), level.getMaxBuildHeight())}
+     * range with no window of its own, so this already exercises a
+     * violator found arbitrarily far above a column's seam -- not just
+     * one within a fixed margin -- covering both of
+     * {@code NetherFloorGlowstoneHandler}'s cleanup routes
+     * unconditionally. No separate narrower-margin regression test is
+     * needed on top of this one.
      */
     @GameTest(template = "empty", timeoutTicks = 400)
     public static void glowstoneNeverAppearsAboveLocalSeamInPreset(GameTestHelper helper) {
