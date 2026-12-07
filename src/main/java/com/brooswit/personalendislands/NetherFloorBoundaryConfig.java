@@ -4,6 +4,8 @@ import com.mojang.logging.LogUtils;
 import net.neoforged.neoforge.common.ModConfigSpec;
 import org.slf4j.Logger;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 /**
  * MINECRAFT-612: server config exposing the opt-in {@code nether_floor_overworld}
  * preset's seam-fluctuation Y bounds (John: "nether fluctuation height
@@ -21,9 +23,11 @@ import org.slf4j.Logger;
  * range itself; the remaining ordering requirement (lower strictly below
  * upper) can't be expressed as a single-field range, so {@link #currentBounds()}
  * checks it explicitly via {@link NetherFloorOverworldPreset#isValidBoundary}
- * and falls back to the documented defaults -- logging a warning once --
- * rather than ever handing out an inverted or degenerate range to terrain
- * generation.
+ * and falls back to the documented defaults -- latching the warning to
+ * once per invalid-state transition (see {@link #WARNED_INVALID}), not
+ * once per call, since {@link #currentBounds()} is read from hot worldgen
+ * paths -- rather than ever handing out an inverted or degenerate range to
+ * terrain generation.
  */
 public final class NetherFloorBoundaryConfig {
 
@@ -33,6 +37,17 @@ public final class NetherFloorBoundaryConfig {
     public static final double WORLD_MAX_Y = 320.0;
 
     private static final Logger LOGGER = LogUtils.getLogger();
+
+    /**
+     * MINECRAFT-612 review follow-up: {@link #currentBounds()} is called
+     * from density-function/biome-source worldgen paths that can run many
+     * times per second, so logging on every call while the config stays
+     * invalid would flood the log and add real overhead -- this latches
+     * the warning to once per invalid-state transition instead. Reset
+     * back to {@code false} once valid again so a later edit that makes
+     * it invalid a second time still warns.
+     */
+    private static final AtomicBoolean WARNED_INVALID = new AtomicBoolean(false);
 
     public static final ModConfigSpec SPEC;
     public static final ModConfigSpec.DoubleValue LOWER_Y;
@@ -69,13 +84,17 @@ public final class NetherFloorBoundaryConfig {
         double lowerY = LOWER_Y.get();
         double upperY = UPPER_Y.get();
         if (!NetherFloorOverworldPreset.isValidBoundary(lowerY, upperY)) {
-            LOGGER.warn(
-                    "personalendislands: netherFloorLowerY ({}) must be strictly less than netherFloorUpperY ({}); "
-                            + "falling back to the default range ({}, {}).",
-                    lowerY, upperY, NetherFloorOverworldPreset.DEFAULT_LOWER_Y, NetherFloorOverworldPreset.DEFAULT_UPPER_Y);
+            if (WARNED_INVALID.compareAndSet(false, true)) {
+                LOGGER.warn(
+                        "personalendislands: netherFloorLowerY ({}) must be strictly less than netherFloorUpperY ({}); "
+                                + "falling back to the default range ({}, {}). This warning will not repeat until the "
+                                + "config becomes valid and then invalid again.",
+                        lowerY, upperY, NetherFloorOverworldPreset.DEFAULT_LOWER_Y, NetherFloorOverworldPreset.DEFAULT_UPPER_Y);
+            }
             return new NetherFloorOverworldPreset.Bounds(
                     NetherFloorOverworldPreset.DEFAULT_LOWER_Y, NetherFloorOverworldPreset.DEFAULT_UPPER_Y);
         }
+        WARNED_INVALID.set(false);
         return new NetherFloorOverworldPreset.Bounds(lowerY, upperY);
     }
 }
