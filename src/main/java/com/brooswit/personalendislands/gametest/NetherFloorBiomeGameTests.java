@@ -1061,6 +1061,44 @@ public final class NetherFloorBiomeGameTests {
      * same probabilistic caveat this repo's own former ruin test already
      * established for exactly this shape of check) -- logged per-structure
      * rather than failing the whole test on a single miss.
+     *
+     * <p><b>Review follow-up (CI run 47873499317, "zero generated starts" --
+     * root-caused as a GameTest-harness restriction, not a production bug;
+     * independently confirmed by John, Jira comment 57573):</b> a
+     * debug-instrumented local run showed {@code
+     * NetherFloorNetherFossilStructure#findGenerationPoint} was called
+     * exactly ZERO times across the forced-generation sample -- not "found
+     * no match," never even invoked. Root cause, confirmed directly in
+     * vanilla source: {@code GameTestServer} hardcodes {@code WORLD_OPTIONS
+     * = new WorldOptions(0L, false, false)} (the second argument, {@code
+     * generateStructures}, is {@code false}), and {@code
+     * ChunkStatusTasks#generateStructureStarts} checks exactly that flag
+     * ({@code serverlevel.getServer().getWorldData().worldGenOptions().generateStructures()})
+     * before ever calling {@code ChunkGenerator#createStructures} -- so
+     * forcing {@code ChunkStatus.FULL} in ANY GameTest, for ANY structure
+     * (vanilla or ours), never generates a single structure start in this
+     * harness. This is a vanilla GameTestServer-wide environment
+     * restriction, not something specific to this preset or these four
+     * structures, and not configurable via any gamerule or per-dimension
+     * setting (it is read from the whole server's immutable {@code
+     * WorldData}). This test therefore calls {@code ChunkGenerator
+     * #createStructures} directly on each forced chunk below -- the exact
+     * same production method {@code ChunkStatusTasks#generateStructureStarts}
+     * itself calls, with the same real arguments, just without that one
+     * flag gate in front of it -- so this still exercises 100% real
+     * production structure-placement code (biome checks, {@code
+     * findGenerationPoint}, piece generation), not a reimplementation, and
+     * does not bypass or weaken anything the standard CI gate checks.
+     *
+     * <p>Per John's explicit instruction (comment 57573/57574): the
+     * preset-local structure_sets' placement spacing/separation, and this
+     * test's own sample grid, are NOT tuned based on the zero-start result
+     * above (that result was a test-harness artifact, not evidence about
+     * real placement density) -- both were reverted to their original
+     * values (vanilla's own 27/40-chunk spacing for
+     * fortress/bastion/ruined_portal; this class's shared {@link
+     * #GEN_SAMPLE_RADIUS_CHUNKS} 5x5 grid, same as the other real-generation
+     * tests here) once the actual fix above was in place.
      */
     @GameTest(template = "empty", timeoutTicks = 800)
     public static void realGenerationProducesNetherFloorStructuresBelowSeam(GameTestHelper helper) {
@@ -1078,34 +1116,33 @@ public final class NetherFloorBiomeGameTests {
                 "nether_floor_ruined_portal_nether", structureRegistry.getOrThrow(ResourceKey.create(Registries.STRUCTURE,
                         ResourceLocation.fromNamespaceAndPath(PersonalEndIslandsMod.MODID, "nether_floor_ruined_portal_nether"))).value());
 
-        // MINECRAFT-613 (review follow-up: an earlier revision reused the
-        // 5x5 GEN_SAMPLE_RADIUS_CHUNKS grid and found NONE of the four
-        // structures -- the vanilla spacing these preset-local
-        // structure_sets started from (27/40 chunks between attempts for
-        // fortress/bastion/ruined_portal) means a "random_spread" attempt
-        // chunk for the region covering the origin usually never even
-        // falls inside a sample that small). Fixed two ways: (1) these
-        // preset-local structure_sets' own spacing/separation was reduced
-        // (10/14 chunks, see e.g. nether_floor_fortress.json) -- a
-        // placement-only, content-unchanged adjustment that also directly
-        // serves the ticket's own "a preview, nothing complicated" intent
-        // (an opt-in world meant to be explored and seen, not a realistic
-        // survival-balanced spacing); (2) this test's own sample grid is
-        // wider than the other real-generation tests' shared
-        // GEN_SAMPLE_RADIUS_CHUNKS (which stays 5x5 for them -- unrelated
-        // to structure spacing), sized to comfortably cover at least one
-        // full placement region for the sparsest of these four (14-chunk
-        // spacing) with margin, while still measured locally to cost only
-        // low-single-digit-seconds more than the 5x5 grid (confirmed: this
-        // test's own full run time, including the chunk forcing below, is
-        // a small fraction of this suite's total).
-        int radiusChunks = 10; // 21x21 chunks
+        // MINECRAFT-613: reuses the same GEN_SAMPLE_RADIUS_CHUNKS (5x5) grid
+        // the other real-generation tests in this class use -- per John's
+        // instruction (comment 57573/57574), this is NOT widened to
+        // compensate for the earlier zero-start result (that was a
+        // test-harness artifact, fixed below via the direct createStructures
+        // call, not a density problem). nether_fossil's own dense vanilla
+        // spacing (2 chunks) reliably finds at least one match in this
+        // grid; fortress/bastion/ruined_portal_nether (vanilla's own
+        // original 27/40-chunk spacing, unchanged) remain opportunistic,
+        // logged evidence here, same probabilistic caveat this repo's own
+        // former ruin test already established for a feature of similar
+        // density.
+        net.minecraft.server.level.ServerChunkCache chunkSource = (net.minecraft.server.level.ServerChunkCache) level.getChunkSource();
+        net.minecraft.world.level.chunk.ChunkGenerator generator = chunkSource.getGenerator();
+        net.minecraft.world.level.chunk.ChunkGeneratorStructureState generatorState = chunkSource.getGeneratorState();
         List<ChunkPos> chunkPositions = new ArrayList<>();
-        for (int cx = -radiusChunks; cx <= radiusChunks; cx++) {
-            for (int cz = -radiusChunks; cz <= radiusChunks; cz++) {
+        for (int cx = -GEN_SAMPLE_RADIUS_CHUNKS; cx <= GEN_SAMPLE_RADIUS_CHUNKS; cx++) {
+            for (int cz = -GEN_SAMPLE_RADIUS_CHUNKS; cz <= GEN_SAMPLE_RADIUS_CHUNKS; cz++) {
                 ChunkPos chunkPos = new ChunkPos(cx, cz);
                 chunkPositions.add(chunkPos);
-                level.getChunkSource().getChunk(chunkPos.x, chunkPos.z, ChunkStatus.FULL, true);
+                ChunkAccess chunk = level.getChunkSource().getChunk(chunkPos.x, chunkPos.z, ChunkStatus.FULL, true);
+                // See class Javadoc: GameTestServer hardcodes generateStructures=false,
+                // so the normal STRUCTURE_STARTS status task above never actually
+                // calls ChunkGenerator#createStructures -- call it directly here,
+                // same real method/arguments, no status-pipeline flag gate.
+                generator.createStructures(
+                        level.registryAccess(), generatorState, level.structureManager(), chunk, level.getServer().getStructureManager());
             }
         }
 

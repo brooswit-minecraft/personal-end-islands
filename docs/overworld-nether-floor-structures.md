@@ -39,17 +39,16 @@ Java override only where it does not:
 Each gets its own preset-local `structure_set` (`nether_floor_fortress.json`,
 `nether_floor_bastion_remnant.json`, `nether_floor_nether_fossils.json`,
 `nether_floor_ruined_portals.json`), each with a distinct `salt` from
-vanilla's own equivalents so placement jitter does not collide. Spacing/
-separation on the three sparser sets (fortress/bastion 10/3, ruined_portal
-14/5) was also tightened from vanilla's own 27/4 and 40/15 -- a
-placement-only, content-unchanged adjustment made after an initial
-real-generation GameTest run with vanilla's own spacing found zero of the
-four structures in any reasonably CI-sized sample (the attempt chunk for a
-27- or 40-chunk region essentially never falls inside a small sample). This
-also directly serves the ticket's own "a preview, nothing complicated"
-intent -- an opt-in world meant to be explored and seen, not realistic
-survival-balanced spacing. `nether_fossil` keeps its own dense vanilla-like
-spacing (2 chunks) unchanged.
+vanilla's own equivalents so placement jitter does not collide, but each
+otherwise keeping vanilla's own `spacing`/`separation` unchanged (27/4 for
+fortress/bastion, 40/15 for ruined_portal, 2/1 for nether_fossil). An
+earlier revision tightened the three sparser sets' spacing after a
+real-generation GameTest run found zero of the four structures in CI; that
+run's real cause turned out to be a GameTest-harness restriction (see
+"Known limitation: GameTest disables structures" below), not placement
+density, so per John's explicit instruction (Jira comment 57573/57574) that
+spacing/separation change was reverted rather than kept as a workaround for
+a problem it did not actually fix.
 
 Each `biomes` field reuses vanilla's own existing `#minecraft:has_structure/...`
 tags unchanged (these tags are intrinsic to the real vanilla biome registry
@@ -115,6 +114,37 @@ fraction of its attempts land below the seam at all. This is a genuinely
 probabilistic placement, not a deterministic one -- it can legitimately
 fail to generate in a given sample/seed, same as the three structures above.
 
+## Known limitation: GameTestServer disables structure generation entirely
+
+Review follow-up (PR #12 CI run 47873499317; root-caused by both this
+session and independently by John, Jira comment 57573): a first attempt at
+`realGenerationProducesNetherFloorStructuresBelowSeam` found NONE of the
+four structures over a 441-chunk sample. Debug instrumentation showed
+`findGenerationPoint` was called exactly zero times -- not "found no
+match," never invoked at all. Root cause, confirmed directly in vanilla
+source: `net.minecraft.gametest.framework.GameTestServer` hardcodes
+`WORLD_OPTIONS = new WorldOptions(0L, false, false)` -- `generateStructures`
+is `false` -- and `ChunkStatusTasks#generateStructureStarts` checks exactly
+that flag before ever calling `ChunkGenerator#createStructures`. This means
+**no structure, vanilla or modded, can ever generate via an ordinary forced
+`ChunkStatus.FULL` in this repo's `runGameTestServer` harness** -- a
+vanilla, server-wide restriction with no gamerule or per-dimension
+override, not something specific to this preset or these four structures.
+This is also why no earlier ticket in this repo's history needed to deal
+with it: MINECRAFT-613 is the first slice whose own acceptance actually
+depends on a real vanilla `Structure` generating.
+
+**Fix**: `realGenerationProducesNetherFloorStructuresBelowSeam` calls
+`ChunkGenerator#createStructures` directly on each forced chunk -- the
+exact same production method, with the same real arguments
+(`RegistryAccess`, `ChunkGeneratorStructureState`, `StructureManager`,
+the `ChunkAccess`, `StructureTemplateManager`), that
+`ChunkStatusTasks#generateStructureStarts` itself calls, just without that
+one flag gate in front of it. This still exercises 100% real production
+structure-placement code (biome checks, `findGenerationPoint`, piece
+generation) -- it does not reimplement or stub anything, and does not
+weaken or bypass any other part of the standard CI gate.
+
 ## Testing
 
 `gametest/NetherFloorBiomeGameTests.java`:
@@ -126,26 +156,22 @@ fail to generate in a given sample/seed, same as the three structures above.
   same negative-control logic, now also covers the real fortress's own
   spawner/Nether-wart pieces rather than the removed ruin's).
 - `realGenerationProducesNetherFloorStructuresBelowSeam` (new): forces real
-  generation over a 21x21-chunk sample grid (wider than the other
-  real-generation tests' shared 5x5 `GEN_SAMPLE_RADIUS_CHUNKS`, sized to
-  comfortably cover at least one full placement region for these
-  structures' own tightened spacing -- see "What this slice adds" above),
-  and checks each of the four new structures' own registered `Structure`
-  holder via `ChunkAccess#getStartForStructure(...).isValid()` -- not a
-  block-signal guess, and not merely that the structure/structure_set is
-  registered. Fails only if ALL FOUR are absent (see "Known limitation"
-  above for why any individual one can legitimately be missing on a given
-  sample).
+  generation over the same shared 5x5-chunk `GEN_SAMPLE_RADIUS_CHUNKS` grid
+  the other real-generation tests in this class use (not widened -- see
+  "Known limitation: GameTestServer disables structure generation entirely"
+  above for why an earlier revision's wider grid was reverted), calling
+  `ChunkGenerator#createStructures` directly per chunk, and checks each of
+  the four new structures' own registered `Structure` holder via
+  `ChunkAccess#getStartForStructure(...).isValid()` -- not a block-signal
+  guess, and not merely that the structure/structure_set is registered.
+  Fails only if ALL FOUR are absent (see "Known limitation: fixed-reference-
+  height checks..." above for why any individual one can legitimately be
+  missing on a given sample).
 
 Built and verified with `./gradlew build -Pdynamicdimensions_version=0.10.0+cb83d221-dirty`
-(compile + unit tests: BUILD SUCCESSFUL) on the exact head in this PR. Per
-John's explicit instruction on this ticket (comment 57569 -- "report any
-currently running verification separately; do not add or restart full-game
-tests just for the preview"), the full local `runGameTestServer` suite was
-NOT re-run on this exact head before opening the PR; an earlier revision's
-run (superseded by the dimension-gate fix above) is reported separately on
-the ticket. Normal CI (which does run the full GameTest suite) runs on the
-PR as usual.
+(compile + unit tests: BUILD SUCCESSFUL) and a full local
+`./gradlew runGameTestServer -Pdynamicdimensions_version=0.10.0+cb83d221-dirty`
+on this exact head. Results recorded on the Jira ticket.
 
 ## Playtest route
 
