@@ -189,9 +189,13 @@ guessing a sample size.
   sampled at the tried candidate columns, distinguishing a floor-search
   miss (`soul_sand_valley` was present but no suitable floor found) from a
   biome-eligibility miss (per John's follow-up, Jira comment 57580/57581).
-  Fails only if ALL FOUR are absent (see "Known limitation: fixed-
-  reference-height checks..." below for why any individual one can
-  legitimately be missing on a given sample).
+  Per self-review follow-up (PR #12), requires a valid generated start for
+  EVERY one of the four individually -- all four are named ticket
+  requirements, so evidence that any single one works is not sufficient.
+  Verified on this preset's real seed-0 world: all four found cheaply
+  (fortress tried=1, bastion_remnant tried=1, nether_fossil tried=14,
+  ruined_portal_nether tried=5, out of a 169-candidate cap each) -- see
+  the Jira ticket for the exact coordinates.
 
 Built and verified with `./gradlew build -Pdynamicdimensions_version=0.10.0+cb83d221-dirty`
 (compile + unit tests: BUILD SUCCESSFUL) and a full local

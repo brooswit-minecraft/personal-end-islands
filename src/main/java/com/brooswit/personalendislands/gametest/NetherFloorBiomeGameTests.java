@@ -1080,11 +1080,16 @@ public final class NetherFloorBiomeGameTests {
      * via {@link ChunkAccess#getStartForStructure}, not a block-signal
      * guess, and not merely that the structure/structure_set is registered.
      * Per Jira comment 57567: this is a real, fixed-reference-height reuse
-     * of vanilla structure logic against a fluctuating seam, so any one
-     * structure can legitimately be absent on an unlucky sample/seed (the
-     * same probabilistic caveat this repo's own former ruin test already
-     * established for exactly this shape of check) -- logged per-structure
-     * rather than failing the whole test on a single miss.
+     * of vanilla structure logic against a fluctuating seam, which could in
+     * principle leave a structure absent on a different seed/sample than
+     * this preset's own real seed-0 world -- but per self-review follow-up
+     * (PR #12 review comment on acd6d7d), all four are named ticket
+     * requirements, so this test requires a valid generated start for
+     * EVERY one of them on this seed, not merely at least one; each
+     * target's own search is still independently bounded (see
+     * {@code maxCandidatesPerTarget} below) so one structure's absence
+     * cannot be masked by another's presence, nor can it cost the whole
+     * suite an unbounded search.
      *
      * <p><b>Review follow-up (CI run 47873499317, "zero generated starts" --
      * root-caused as a GameTest-harness restriction, not a production bug;
@@ -1161,21 +1166,29 @@ public final class NetherFloorBiomeGameTests {
         // distance ("spiral") region order, stopping that target's own
         // search the moment a valid StructureStart is found -- not a
         // batch of every candidate forced before any check runs. Each
-        // target is still capped (MAX_CANDIDATES_PER_TARGET) so a
-        // structure that genuinely never resolves near the origin (e.g.
-        // nether_fossil's own narrow `#minecraft:has_structure/
-        // nether_fossil` tag, soul_sand_valley only -- one of the rarer
-        // below-seam biomes per MINECRAFT-606's own doc) cannot blow the
-        // budget; the required assertion below still needs only ONE of
-        // the four to succeed.
+        // target is still capped (maxCandidatesPerTarget) -- large enough
+        // to match the ±6-region search independently confirmed (by both
+        // this session and John directly, comment 57582) to find all four
+        // structures for this preset's real seed-0 world, but early exit
+        // keeps the typical actual cost far below that cap for any
+        // structure whose own candidate resolves at a small ring (the
+        // common case).
+        //
+        // Self-review follow-up (PR #12 review comment on acd6d7d): the
+        // assertion below now requires a valid generated start for EVERY
+        // one of the four targets individually, not just at least one --
+        // all four are named ticket requirements, and the later Zippy
+        // acceptance needs real evidence for each, not evidence that any
+        // single one works.
         net.minecraft.server.level.ServerChunkCache chunkSource = (net.minecraft.server.level.ServerChunkCache) level.getChunkSource();
         net.minecraft.world.level.chunk.ChunkGenerator generator = chunkSource.getGenerator();
         net.minecraft.world.level.chunk.ChunkGeneratorStructureState generatorState = chunkSource.getGeneratorState();
         long levelSeed = generatorState.getLevelSeed();
-        int maxCandidatesPerTarget = 25;
+        int maxCandidatesPerTarget = 169; // (2*6+1)^2 -- matches the independently-confirmed ±6 search
 
         StringBuilder found = new StringBuilder();
         StringBuilder missing = new StringBuilder();
+        int missingCount = 0;
         for (Target target : targets) {
             var structureSet = structureSetRegistry.getOrThrow(ResourceKey.create(Registries.STRUCTURE_SET,
                     ResourceLocation.fromNamespaceAndPath(PersonalEndIslandsMod.MODID, target.structureSetId()))).value();
@@ -1225,6 +1238,7 @@ public final class NetherFloorBiomeGameTests {
             if (startPos != null) {
                 found.append(target.structureId()).append("@").append(startPos).append(" (tried ").append(tried).append(") ");
             } else {
+                missingCount++;
                 missing.append(target.structureId()).append(" (tried ").append(tried).append(")");
                 if (fossilBiomesSeen != null) {
                     missing.append(" biomesAtTriedColumns=").append(fossilBiomesSeen)
@@ -1240,10 +1254,11 @@ public final class NetherFloorBiomeGameTests {
                 "[MINECRAFT-613] realGenerationProducesNetherFloorStructuresBelowSeam levelSeed=" + level.getSeed()
                         + " found=[" + found + "] missing=[" + missing + "]"));
 
-        if (found.length() == 0) {
+        if (missingCount > 0) {
             throw new GameTestAssertException(
-                    "Real generation at vanilla's own computed candidate chunks produced NONE of the four preset-local Nether "
-                            + "structures (fortress/bastion_remnant/nether_fossil/ruined_portal_nether) -- missing=[" + missing + "]");
+                    "Real generation at vanilla's own computed candidate chunks did not produce a valid start for all four "
+                            + "preset-local Nether structures (fortress/bastion_remnant/nether_fossil/ruined_portal_nether) -- "
+                            + missingCount + " of 4 missing: [" + missing + "]");
         }
 
         succeedAfterUnload(helper, helper.getLevel().getServer(), level);
