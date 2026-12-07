@@ -1,0 +1,14 @@
+{
+  "placement": {
+    "type": "minecraft:random_spread",
+    "salt": 61382917,
+    "separation": 3,
+    "spacing": 10
+  },
+  "structures": [
+    {
+      "structure": "personalendislands:nether_floor_bastion_remnant",
+      "weight": 1
+    }
+  ]
+}

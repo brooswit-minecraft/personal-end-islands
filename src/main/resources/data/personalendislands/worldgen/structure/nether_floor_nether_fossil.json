@@ -1,0 +1,15 @@
+{
+  "type": "personalendislands:nether_floor_nether_fossil",
+  "biomes": "#minecraft:has_structure/nether_fossil",
+  "height": {
+    "type": "minecraft:uniform",
+    "min_inclusive": {
+      "absolute": -60
+    },
+    "max_inclusive": {
+      "absolute": -20
+    }
+  },
+  "spawn_overrides": {},
+  "step": "underground_decoration"
+}

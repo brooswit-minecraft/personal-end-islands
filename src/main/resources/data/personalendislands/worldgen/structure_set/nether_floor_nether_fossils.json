@@ -1,0 +1,14 @@
+{
+  "placement": {
+    "type": "minecraft:random_spread",
+    "salt": 61382918,
+    "separation": 1,
+    "spacing": 2
+  },
+  "structures": [
+    {
+      "structure": "personalendislands:nether_floor_nether_fossil",
+      "weight": 1
+    }
+  ]
+}
