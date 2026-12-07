@@ -65,6 +65,14 @@ import java.util.stream.Stream;
  * so no special-cased blend logic is implemented here -- vanilla's own
  * biome blending (already active in both parameter lists) is left to do
  * its usual job across the seam.
+ *
+ * <p><b>MINECRAFT-612 -- configurable bounds:</b> {@link #isBelowSeam}
+ * reads {@link NetherFloorBoundaryConfig#currentBounds()} and passes it
+ * explicitly into {@link NetherFloorOverworldPreset#isBelowSeamGivenContinentalness},
+ * so biome selection tracks the same configured lower/upper Y bounds the
+ * terrain gate ({@link NetherFloorSeamGateDensityFunction}) and every
+ * other seam-relative check in this mod now do, instead of a fixed
+ * amplitude around Y=0.
  */
 public final class NetherFloorBiomeSource extends BiomeSource {
 
@@ -112,7 +120,8 @@ public final class NetherFloorBiomeSource extends BiomeSource {
         int blockZ = QuartPos.toBlock(quartZ);
         double continentalness = sampler.continentalness()
                 .compute(new DensityFunction.SinglePointContext(blockX, 0, blockZ));
-        return NetherFloorOverworldPreset.isBelowSeamGivenContinentalness(continentalness, quartY);
+        NetherFloorOverworldPreset.Bounds bounds = NetherFloorBoundaryConfig.currentBounds();
+        return NetherFloorOverworldPreset.isBelowSeamGivenContinentalness(continentalness, quartY, bounds.lowerY(), bounds.upperY());
     }
 
     @Override

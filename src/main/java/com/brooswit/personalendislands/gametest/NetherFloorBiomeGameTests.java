@@ -958,10 +958,11 @@ public final class NetherFloorBiomeGameTests {
 
     private static void realGenerationProducesSoulSandWartGlowstoneAndRuinBelowSeamImpl(GameTestHelper helper, ServerLevel level) {
         int minY = level.getMinBuildHeight();
-        // MINECRAFT-608: the Nether-floor band's ceiling is a contour, up to
-        // SEAM_AMPLITUDE_BLOCKS above Y=0 on some columns -- search that whole
-        // guaranteed-possible range, not just up to a flat Y=0.
-        int maxYExclusive = (int) NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS + 1;
+        // MINECRAFT-608/612: the Nether-floor band's ceiling is a contour, up
+        // to the configured (default Y=0) upper bound on some columns --
+        // search that whole guaranteed-possible range, not just up to a flat
+        // Y=0.
+        int maxYExclusive = (int) NetherFloorOverworldPreset.DEFAULT_UPPER_Y + 1;
 
         List<ChunkPos> chunkPositions = generateAndDecorateSampleGrid(level);
 

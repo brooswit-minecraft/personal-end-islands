@@ -200,21 +200,33 @@ public final class NetherFloorOverworldGameTests {
         // and require at least one solid hit per column so this can't pass
         // vacuously on an all-air column.
         //
-        // MINECRAFT-608: the seam now bows by up to
-        // NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS either side of
-        // Y=0, so Y=-1..-6 is no longer guaranteed Nether-floor on every
-        // column by construction. Surface_rule's material choice (this
-        // test's real signal) is now gated on biome (review follow-up:
-        // align surface_rule with the contour instead of a flat Y=0), and
-        // BiomeManager's own quart-cell zoom/blend (see
+        // MINECRAFT-608/612: the seam now bows across a configurable
+        // (default -64..0) range, so no single global Y is guaranteed
+        // Nether-floor on every column by construction -- each column's
+        // own local seam (NetherFloorOverworldPreset#seamHeight, the same
+        // contour final_density actually gates on) is the real boundary.
+        // Surface_rule's material choice (this test's real signal) is
+        // gated on biome (review follow-up: align surface_rule with the
+        // contour instead of a flat Y=0), and BiomeManager's own
+        // quart-cell zoom/blend (see
         // NetherFloorBiomeGameTests#QUART_BLEND_SAFETY_MARGIN_BLOCKS's
-        // Javadoc) needs a wider safety margin than the raw amplitude alone
-        // -- not just "amplitude + 1".
-        int guaranteedBelowSeamY = (int) -(NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS + BIOME_BLEND_SAFETY_MARGIN_BLOCKS);
+        // Javadoc) needs a safety margin below that local seam, not just
+        // "seam + 1".
         for (int x = 0; x < 80; x += 16) {
             for (int z = -120; z < -40; z += 16) {
+                // Clamped to the world floor, not above it: MINECRAFT-612's
+                // default lower bound reaches the floor itself, so for some
+                // columns the margin alone would compute a start below
+                // level.getMinBuildHeight(). The loop's own lower limit is
+                // now the world floor too (MINECRAFT-612's guaranteed
+                // bedrock seal, NetherFloorBedrockFloorHandler, makes y ==
+                // getMinBuildHeight() always an acceptable solid hit, so
+                // this can never run zero iterations).
+                int guaranteedBelowSeamY = Math.max(
+                        level.getMinBuildHeight(),
+                        (int) Math.floor(NetherFloorOverworldPreset.seamHeight(level, x, z)) - BIOME_BLEND_SAFETY_MARGIN_BLOCKS);
                 boolean foundSolid = false;
-                for (int y = guaranteedBelowSeamY; y >= -63; y--) {
+                for (int y = guaranteedBelowSeamY; y >= level.getMinBuildHeight(); y--) {
                     BlockState state = realBlockAt(level, x, y, z);
                     if (state.isAir() || isIgnorableFluid(state)) {
                         continue;
@@ -251,11 +263,13 @@ public final class NetherFloorOverworldGameTests {
         // world X/Y/Z, never chunk-local coordinates, so neither column should
         // ever resolve to a vanilla stone/deepslate solid below its own local
         // seam -- air (real cavern gaps) is expected and fine on either side.
-        // MINECRAFT-608: same guaranteed-below-seam margin as
-        // belowZeroIsNetherFloorAboveZeroStaysVanilla -- see its comment.
-        int guaranteedBelowSeamY = (int) -(NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS + BIOME_BLEND_SAFETY_MARGIN_BLOCKS);
+        // MINECRAFT-608/612: same per-column guaranteed-below-seam margin
+        // as belowZeroIsNetherFloorAboveZeroStaysVanilla -- see its comment.
         for (int x : new int[] {15, 16}) {
-            for (int y = guaranteedBelowSeamY; y >= -63; y--) {
+            int guaranteedBelowSeamY = Math.max(
+                    level.getMinBuildHeight(),
+                    (int) Math.floor(NetherFloorOverworldPreset.seamHeight(level, x, 200)) - BIOME_BLEND_SAFETY_MARGIN_BLOCKS);
+            for (int y = guaranteedBelowSeamY; y >= level.getMinBuildHeight(); y--) {
                 BlockState state = realBlockAt(level, x, y, 200);
                 if (!state.isAir() && !isIgnorableFluid(state) && !isAcceptableBelowZeroSolid(state)) {
                     throw new GameTestAssertException(
@@ -495,16 +509,19 @@ public final class NetherFloorOverworldGameTests {
     public static void seamHeightIsBoundedAndVariesAcrossNearbyColumns(GameTestHelper helper) {
         ServerLevel level = loadTerrainTestDimension(helper.getLevel());
 
-        double amplitude = NetherFloorOverworldPreset.SEAM_AMPLITUDE_BLOCKS;
+        // MINECRAFT-612: the bound is now the configured (default) lower/upper
+        // Y range, not a fixed +/-amplitude around Y=0.
+        double lowerY = NetherFloorOverworldPreset.DEFAULT_LOWER_Y;
+        double upperY = NetherFloorOverworldPreset.DEFAULT_UPPER_Y;
         double min = Double.POSITIVE_INFINITY;
         double max = Double.NEGATIVE_INFINITY;
         java.util.Set<Double> distinctHeights = new java.util.HashSet<>();
         for (int x = 0; x < 256; x += 8) {
             for (int z = 0; z < 256; z += 8) {
                 double height = NetherFloorOverworldPreset.seamHeight(level, x, z);
-                if (height < -amplitude - 1.0e-6 || height > amplitude + 1.0e-6) {
+                if (height < lowerY - 1.0e-6 || height > upperY + 1.0e-6) {
                     throw new GameTestAssertException(
-                            "seamHeight(" + x + "," + z + ") = " + height + " exceeds the +/-" + amplitude + " block bound");
+                            "seamHeight(" + x + "," + z + ") = " + height + " exceeds the [" + lowerY + ", " + upperY + "] block bound");
                 }
                 min = Math.min(min, height);
                 max = Math.max(max, height);
