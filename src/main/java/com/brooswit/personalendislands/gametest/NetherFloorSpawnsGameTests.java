@@ -90,15 +90,38 @@ public final class NetherFloorSpawnsGameTests {
 
     private static ServerLevel loadDynamicTestDimension(
             ServerLevel overworld, ResourceKey<NoiseGeneratorSettings> settingsKey, BiomeSource biomeSource, String idSuffix) {
-        MinecraftServer server = overworld.getServer();
-        RegistryAccess registryAccess = server.registryAccess();
-
+        RegistryAccess registryAccess = overworld.getServer().registryAccess();
         Holder<NoiseGeneratorSettings> settingsHolder =
                 registryAccess.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(settingsKey);
+        return loadDynamicDimension(overworld, new NoiseBasedChunkGenerator(biomeSource, settingsHolder), idSuffix);
+    }
 
-        NoiseBasedChunkGenerator generator = new NoiseBasedChunkGenerator(biomeSource, settingsHolder);
+    /**
+     * MINECRAFT-612 review follow-up: {@link #loadDynamicTestDimension}
+     * above always built a fresh, plain {@link NoiseBasedChunkGenerator}
+     * from just a biome source and settings key -- fine for
+     * {@link #loadVanillaOverworldTestDimension}'s deliberately-vanilla
+     * comparison baseline, but WRONG for a test dimension meant to
+     * exercise the REAL registered preset: {@code nether_floor_overworld.json}'s
+     * {@code minecraft:overworld} entry registers
+     * {@code personalendislands:nether_floor_noise} ({@code NetherFloorNoiseChunkGenerator}),
+     * not vanilla's own type, and {@link #loadTerrainTestDimension}
+     * discarding that real generator object to rebuild a vanilla one
+     * meant every test using it silently never exercised
+     * {@code NetherFloorNoiseChunkGenerator#applyBiomeDecoration}'s
+     * route-(2) glowstone guard at all, regardless of whether that guard
+     * was correct -- confirmed from hosted CI still reproducing the
+     * original glowstone-above-seam failure at head cf5323f even after
+     * that guard was added. This overload takes the real
+     * {@code ChunkGenerator} instance directly (same pattern
+     * {@code NetherFloorZombificationGameTests}/{@code NetherFloorBiomeGameTests}'s
+     * own {@code loadPresetOverworldTestDimension} already use correctly),
+     * so a caller that reads the real preset's own generator and passes
+     * it straight through actually tests it.
+     */
+    private static ServerLevel loadDynamicDimension(ServerLevel overworld, net.minecraft.world.level.chunk.ChunkGenerator generator, String idSuffix) {
+        MinecraftServer server = overworld.getServer();
         DimensionType clonedType = cloneDimensionType(overworld.dimensionType());
-
         ResourceLocation id = ResourceLocation.fromNamespaceAndPath(
                 PersonalEndIslandsMod.MODID, idSuffix + "_" + UUID.randomUUID().toString().replace("-", ""));
         ServerLevel level = DynamicDimensionRegistry.from(server).loadDynamicDimension(id, generator, clonedType);
@@ -136,10 +159,10 @@ public final class NetherFloorSpawnsGameTests {
         net.minecraft.world.level.levelgen.WorldDimensions dims = preset.createWorldDimensions();
         net.minecraft.world.level.dimension.LevelStem overworldStem = dims.get(net.minecraft.world.level.dimension.LevelStem.OVERWORLD)
                 .orElseThrow(() -> new GameTestAssertException("nether_floor_overworld preset has no minecraft:overworld dimension entry"));
-        if (!(overworldStem.generator() instanceof NoiseBasedChunkGenerator generator)) {
+        if (!(overworldStem.generator() instanceof NoiseBasedChunkGenerator)) {
             throw new GameTestAssertException("nether_floor_overworld's minecraft:overworld entry is not a NoiseBasedChunkGenerator");
         }
-        return loadDynamicTestDimension(overworld, NetherFloorOverworldPreset.SETTINGS_KEY, generator.getBiomeSource(), "spawn_test");
+        return loadDynamicDimension(overworld, overworldStem.generator(), "spawn_test");
     }
 
     private static ServerLevel loadVanillaOverworldTestDimension(ServerLevel overworld) {

@@ -123,15 +123,32 @@ public final class NetherFloorOverworldGameTests {
 
     private static ServerLevel loadDynamicTestDimension(
             ServerLevel overworld, ResourceKey<NoiseGeneratorSettings> settingsKey, BiomeSource biomeSource, String idSuffix) {
-        MinecraftServer server = overworld.getServer();
-        RegistryAccess registryAccess = server.registryAccess();
-
+        RegistryAccess registryAccess = overworld.getServer().registryAccess();
         Holder<NoiseGeneratorSettings> settingsHolder =
                 registryAccess.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(settingsKey);
+        return loadDynamicDimension(overworld, new NoiseBasedChunkGenerator(biomeSource, settingsHolder), idSuffix);
+    }
 
-        NoiseBasedChunkGenerator generator = new NoiseBasedChunkGenerator(biomeSource, settingsHolder);
+    /**
+     * MINECRAFT-612 review follow-up: {@link #loadDynamicTestDimension}
+     * above always built a fresh, plain {@link NoiseBasedChunkGenerator}
+     * -- fine for a deliberately-vanilla comparison baseline, but WRONG
+     * for a test dimension meant to exercise the REAL registered preset's
+     * own generator type (now {@code personalendislands:nether_floor_noise},
+     * {@code NetherFloorNoiseChunkGenerator}, not vanilla's own
+     * {@code minecraft:noise}). {@link #loadTerrainTestDimension}
+     * discarding that real generator object to rebuild a vanilla one
+     * meant every test using it silently never exercised that
+     * generator's own overrides at all. This overload takes the real
+     * {@code ChunkGenerator} instance directly (same pattern
+     * {@code NetherFloorZombificationGameTests}/{@code NetherFloorBiomeGameTests}'s
+     * own {@code loadPresetOverworldTestDimension} already use
+     * correctly), so a caller that reads the real preset's own generator
+     * and passes it straight through actually tests it.
+     */
+    private static ServerLevel loadDynamicDimension(ServerLevel overworld, ChunkGenerator generator, String idSuffix) {
+        MinecraftServer server = overworld.getServer();
         DimensionType clonedType = cloneDimensionType(overworld.dimensionType());
-
         ResourceLocation id = ResourceLocation.fromNamespaceAndPath(
                 PersonalEndIslandsMod.MODID, idSuffix + "_" + UUID.randomUUID().toString().replace("-", ""));
         ServerLevel level = DynamicDimensionRegistry.from(server).loadDynamicDimension(id, generator, clonedType);
@@ -171,12 +188,10 @@ public final class NetherFloorOverworldGameTests {
         WorldDimensions dims = preset.createWorldDimensions();
         LevelStem overworldStem = dims.get(LevelStem.OVERWORLD)
                 .orElseThrow(() -> new GameTestAssertException("nether_floor_overworld preset has no minecraft:overworld dimension entry"));
-        if (!(overworldStem.generator() instanceof NoiseBasedChunkGenerator generator)) {
+        if (!(overworldStem.generator() instanceof NoiseBasedChunkGenerator)) {
             throw new GameTestAssertException("nether_floor_overworld's minecraft:overworld entry is not a NoiseBasedChunkGenerator");
         }
-        ResourceKey<NoiseGeneratorSettings> settingsKey = ResourceKey.create(
-                Registries.NOISE_SETTINGS, ResourceLocation.fromNamespaceAndPath(PersonalEndIslandsMod.MODID, "nether_floor_overworld"));
-        return loadDynamicTestDimension(overworld, settingsKey, generator.getBiomeSource(), "terrain_test");
+        return loadDynamicDimension(overworld, overworldStem.generator(), "terrain_test");
     }
 
     private static ServerLevel loadVanillaOverworldTestDimension(ServerLevel overworld) {
