@@ -3,7 +3,7 @@
     "minecraft:overworld": {
       "type": "minecraft:overworld",
       "generator": {
-        "type": "minecraft:noise",
+        "type": "personalendislands:nether_floor_noise",
         "biome_source": {
           "type": "personalendislands:nether_floor_biome_source",
           "overworld_preset": "minecraft:overworld",
