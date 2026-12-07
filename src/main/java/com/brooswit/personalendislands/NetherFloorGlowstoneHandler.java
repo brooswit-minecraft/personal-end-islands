@@ -239,10 +239,9 @@ public final class NetherFloorGlowstoneHandler {
             if (method.getName().equals("setBlock")
                     && args != null && args.length >= 2
                     && args[0] instanceof BlockPos pos
-                    && args[1] instanceof BlockState state
-                    && state.is(Blocks.GLOWSTONE)) {
+                    && args[1] instanceof BlockState state) {
                 double seam = NetherFloorOverworldPreset.seamHeight(level, pos.getX(), pos.getZ());
-                if (pos.getY() >= seam) {
+                if (shouldRejectWrite(state.is(Blocks.GLOWSTONE), pos.getY(), seam)) {
                     return false;
                 }
             }
@@ -250,5 +249,28 @@ public final class NetherFloorGlowstoneHandler {
         };
         return (WorldGenLevel) Proxy.newProxyInstance(
                 NetherFloorGlowstoneHandler.class.getClassLoader(), new Class<?>[] {WorldGenLevel.class}, handler);
+    }
+
+    /**
+     * Pure decision core of {@link #seamGuardedLevel}'s {@code setBlock}
+     * guard, with no {@code BlockPos}/{@code BlockState}/engine
+     * dependency at all -- lets the exact accept/reject logic be unit
+     * tested with injected values (no server/GameTestServer boot). Both
+     * route (1)'s {@code ServerLevel}-based call and route (2)'s
+     * {@code WorldGenRegion}-based one (via {@link NetherFloorNoiseChunkGenerator})
+     * funnel through this exact same decision -- there is only ever one
+     * definition of "reject this write" for both paths, not two to keep
+     * in sync. Takes no chunk-relative information at all (only the raw
+     * destination Y and that destination column's own seam), so it
+     * behaves identically regardless of which chunk the write's
+     * destination falls in -- see {@code NetherFloorGlowstoneGuardTest}'s
+     * cross-chunk-destination case.
+     *
+     * @param isGlowstoneWrite whether the write's target block state is glowstone -- anything else is never rejected (unrelated features/blocks are always preserved).
+     * @param destinationY     the write's own destination Y.
+     * @param destinationSeam  {@link NetherFloorOverworldPreset#seamHeight} at the write's own destination column (x, z) -- never the origin's.
+     */
+    public static boolean shouldRejectWrite(boolean isGlowstoneWrite, int destinationY, double destinationSeam) {
+        return isGlowstoneWrite && destinationY >= destinationSeam;
     }
 }
