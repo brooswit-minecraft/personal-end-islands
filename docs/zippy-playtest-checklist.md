@@ -53,7 +53,12 @@ fires for a portal built in the Overworld. Combining the old separate
    from the island's own spawn point (block coordinates `X=0, Y=69, Z=0`
    relative to the island's own origin, matching the GameTest fixture's
    own marker offset).
-7. Leave the island back to the Overworld (or disconnect).
+7. Leave the island back to the Overworld. **Verify you are actually
+   standing in the Overworld before the next step** -- production only
+   suppresses the automatic island-teleport on a player's very first
+   join; it does not move an already-initialized player back to the
+   Overworld on reconnect, so simply disconnecting while still on the
+   island does NOT satisfy this step.
 8. **Fully restart the server process** (not just a relog) -- this
    guarantees a real unload-then-reload disk round trip of the dynamic
    dimension, the one behavior a `FakePlayer`-based GameTest's
@@ -104,10 +109,19 @@ confirmed by the actual game event, not just by eye.
     as "not verified," not as a pass.
 17. Now walk onto the fountain's own End Portal block (within a few
     blocks of `X=+5, Y=65, Z=0`) and confirm THAT crossing IS intercepted.
-    If you have a lit Overworld Nether portal from section 3 still
-    standing, confirm you land safely beside it; otherwise confirm you
-    land at your valid Overworld bed, or world spawn if you have
-    neither.
+    Exercise all three fallback tiers, in this order, to prove both the
+    branches and their priority (not just whichever one happens to be
+    available):
+    a. With the lit Overworld Nether portal from section 3 still
+       standing and your Overworld bed still valid, cross the fountain
+       portal and confirm you land safely beside that lit portal
+       (highest priority, even with a valid bed also available).
+    b. Extinguish or break that Overworld Nether portal (keep your bed
+       valid), cross the fountain portal again, and confirm you now
+       land at your valid Overworld bed.
+    c. Invalidate/remove that bed as well (no lit portal, no bed), cross
+       the fountain portal a third time, and confirm you now land at
+       Overworld world spawn.
 
 ## 6. Natural-survival spawn runs (the two heaviest GameTest removals)
 
