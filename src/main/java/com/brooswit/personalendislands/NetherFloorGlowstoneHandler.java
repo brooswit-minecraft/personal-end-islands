@@ -88,15 +88,6 @@ public final class NetherFloorGlowstoneHandler {
         if (chunk.getData(ModAttachments.NETHER_FLOOR_GLOWSTONE_DECORATED)) {
             return;
         }
-        if (event.isNewChunk()) {
-            // The only moment this is ever set true -- never on an ordinary
-            // later load of an already-existing chunk. Durable (see
-            // ModAttachments' Javadoc), so losing the in-memory queue below
-            // to an unload/restart before decorate() runs never loses this
-            // signal: the next load still sees it true and still runs the
-            // route-(2) cleanup, rather than silently skipping it forever.
-            chunk.setData(ModAttachments.NETHER_FLOOR_GLOWSTONE_NATIVE_CLEANUP_PENDING, Boolean.TRUE);
-        }
         ChunkPos pos = chunk.getPos();
         Set<ChunkPos> queued = QUEUED.computeIfAbsent(level, l -> ConcurrentHashMap.newKeySet());
         if (queued.add(pos)) {
@@ -180,20 +171,19 @@ public final class NetherFloorGlowstoneHandler {
      * wrapper has no notion of chunk boundaries at all, it only ever
      * checks the literal destination position against its own column).
      *
-     * <p>Route (2) cannot be fixed the same way: real vanilla Nether
-     * biomes' own {@code glowstone_extra} decoration runs entirely
+     * <p>Route (2) needed a different call site entirely, since real
+     * vanilla Nether biomes' own {@code glowstone_extra} decoration runs
      * inside vanilla's own chunk-generation pipeline, which builds and
-     * passes its OWN {@code WorldGenRegion} to every registered feature
-     * -- this handler has no call site there to substitute a guarded
-     * level into, and NeoForge 21.1 fires no event around that pipeline
-     * step to intercept or wrap it (confirmed: {@code WorldGenRegion#setBlock}
-     * is plain vanilla logic with no mod hook). Short of a Mixin into
-     * vanilla's own chunk generator -- a materially larger change than
-     * this ticket's scope -- the best available fix for route (2) stays
-     * the durable, isNewChunk-gated whole-chunk sweep below,
-     * {@link #cleanupVanillaGlowstoneAboveSeamInChunk}; flagged on the
-     * ticket as a scope question for route (2) specifically, not
-     * re-litigated here.
+     * passes its OWN {@code WorldGenRegion} -- this handler has no call
+     * site here to substitute a guarded level into. {@link ChunkGenerator#applyBiomeDecoration}
+     * is the actual entry point vanilla's decoration pipeline calls with
+     * that {@code WorldGenLevel}, and it is a plain overridable method,
+     * not Mixin-only: {@link NetherFloorNoiseChunkGenerator}, this
+     * preset's own registered generator type, overrides it to wrap that
+     * level with this SAME {@link #seamGuardedLevel} before delegating
+     * to vanilla's own implementation -- so route (2)'s writes are
+     * guarded exactly like route (1)'s, with no scan, no bounding box,
+     * and no persistent flag either.
      */
     private static void decorate(ServerLevel level, LevelChunk chunk) {
         ChunkPos chunkPos = chunk.getPos();
@@ -210,10 +200,6 @@ public final class NetherFloorGlowstoneHandler {
             int y = minY + random.nextInt(belowSeamRange);
             BlockPos origin = new BlockPos(x, y, z);
             placeGlowstoneBelowSeam(level, origin, random);
-        }
-        if (chunk.getData(ModAttachments.NETHER_FLOOR_GLOWSTONE_NATIVE_CLEANUP_PENDING)) {
-            cleanupVanillaGlowstoneAboveSeamInChunk(level, chunkPos);
-            chunk.setData(ModAttachments.NETHER_FLOOR_GLOWSTONE_NATIVE_CLEANUP_PENDING, Boolean.FALSE);
         }
         chunk.setData(ModAttachments.NETHER_FLOOR_GLOWSTONE_DECORATED, Boolean.TRUE);
         chunk.setUnsaved(true);
@@ -243,9 +229,12 @@ public final class NetherFloorGlowstoneHandler {
      * supertype chain ({@code ServerLevelAccessor}, {@code LevelAccessor},
      * etc.) is dozens of methods; every one of them still reaches the
      * real {@code level}'s own concrete implementation via reflection,
-     * only {@code setBlock} is ever actually intercepted.
+     * only {@code setBlock} is ever actually intercepted. Package-visible
+     * (not {@code private}) so {@link NetherFloorNoiseChunkGenerator} can
+     * reuse this exact same guard for route (2) -- one definition of
+     * "what's a safe glowstone write" for both routes.
      */
-    private static WorldGenLevel seamGuardedLevel(ServerLevel level) {
+    static WorldGenLevel seamGuardedLevel(WorldGenLevel level) {
         InvocationHandler handler = (proxy, method, args) -> {
             if (method.getName().equals("setBlock")
                     && args != null && args.length >= 2
@@ -261,34 +250,5 @@ public final class NetherFloorGlowstoneHandler {
         };
         return (WorldGenLevel) Proxy.newProxyInstance(
                 NetherFloorGlowstoneHandler.class.getClassLoader(), new Class<?>[] {WorldGenLevel.class}, handler);
-    }
-
-    /**
-     * Route (2) fix: strips any glowstone real vanilla Nether biomes'
-     * OWN native decoration placed at/above a column's seam, scanning
-     * every column in this chunk from its own seam up to the real
-     * dimension ceiling -- no fixed margin, since that route's placement
-     * modifier has none to assume (see this method's caller's Javadoc).
-     * Only ever called when {@link ModAttachments#NETHER_FLOOR_GLOWSTONE_NATIVE_CLEANUP_PENDING}
-     * is true -- never for a chunk merely missing the decorated flag --
-     * so this can never delete a player's own glowstone from an already-
-     * explored/edited chunk.
-     */
-    private static void cleanupVanillaGlowstoneAboveSeamInChunk(ServerLevel level, ChunkPos chunkPos) {
-        int maxY = level.getMaxBuildHeight() - 1;
-        for (int dx = 0; dx < 16; dx++) {
-            for (int dz = 0; dz < 16; dz++) {
-                int x = chunkPos.getMinBlockX() + dx;
-                int z = chunkPos.getMinBlockZ() + dz;
-                double seam = NetherFloorOverworldPreset.seamHeight(level, x, z);
-                int startY = (int) Math.ceil(seam);
-                for (int y = startY; y <= maxY; y++) {
-                    BlockPos pos = new BlockPos(x, y, z);
-                    if (level.getBlockState(pos).is(Blocks.GLOWSTONE)) {
-                        level.setBlock(pos, Blocks.AIR.defaultBlockState(), 3);
-                    }
-                }
-            }
-        }
     }
 }

@@ -3,11 +3,14 @@ package com.brooswit.personalendislands;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
+import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.RandomState;
 
 /**
  * Identifies a {@link ServerLevel} running the registered
@@ -114,7 +117,32 @@ public final class NetherFloorOverworldPreset {
      * {@code final_density.input} formula exactly (see class Javadoc).
      */
     public static double seamHeight(ServerLevel level, int x, int z) {
-        DensityFunction continentalness = level.getChunkSource().randomState().sampler().continentalness();
+        return seamHeight(level.getChunkSource().randomState(), x, z);
+    }
+
+    /**
+     * MINECRAFT-612 review follow-up (John, comment 57536 -- "check both
+     * ServerLevel and WorldGenRegion paths"): a {@link WorldGenLevel}
+     * (concretely a {@code WorldGenRegion} during real chunk generation,
+     * e.g. inside {@code ChunkGenerator#applyBiomeDecoration}) only
+     * declares {@link net.minecraft.world.level.chunk.ChunkSource}'s
+     * generic return type for {@code getChunkSource()}, not the concrete
+     * {@link ServerChunkCache} that carries {@code randomState()} -- but
+     * every {@code ChunkSource} this mod ever runs against (a real
+     * {@code ServerLevel}'s own, or a {@code WorldGenRegion}'s delegated-
+     * through-to-the-real-level one) actually is one, the same way
+     * {@link #isNetherFloorOverworld} already assumes a concrete
+     * {@code NoiseBasedChunkGenerator}. See {@link #seamHeight(RandomState, int, int)}
+     * for the shared core both this and {@link #seamHeight(ServerLevel, int, int)}
+     * delegate to.
+     */
+    public static double seamHeight(WorldGenLevel level, int x, int z) {
+        return seamHeight(((ServerChunkCache) level.getChunkSource()).randomState(), x, z);
+    }
+
+    /** Shared core of both {@code seamHeight} overloads -- see their Javadoc. */
+    public static double seamHeight(RandomState randomState, int x, int z) {
+        DensityFunction continentalness = randomState.sampler().continentalness();
         double sample = continentalness.compute(new DensityFunction.SinglePointContext(x, 0, z));
         Bounds bounds = NetherFloorBoundaryConfig.currentBounds();
         return seamHeightFromContinentalness(sample, bounds.lowerY(), bounds.upperY());
