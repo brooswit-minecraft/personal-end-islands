@@ -145,6 +145,21 @@ structure-placement code (biome checks, `findGenerationPoint`, piece
 generation) -- it does not reimplement or stub anything, and does not
 weaken or bypass any other part of the standard CI gate.
 
+**Follow-up (Jira comment 57578/57579/57582): the createStructures fix
+alone did not pick where to look.** Once structures could generate at all,
+the test still needed candidate chunks within whatever area it forced --
+reusing the shared 5x5 `GEN_SAMPLE_RADIUS_CHUNKS` grid found none, because
+vanilla's own "random_spread" placement picks only one pseudo-random
+candidate chunk per spacing-sized region (27/40 chunks, unchanged from
+vanilla), so a 5-chunk-wide sample essentially never contains that
+region's own candidate. A much wider brute-force grid (confirmed locally
+to find all four) cost tens of minutes for this one test -- far outside
+budget. See "Testing" above for the actual fix: computing each
+structure_set's real candidate chunk directly via vanilla's own
+`RandomSpreadStructurePlacement#getPotentialStructureChunk`, tried
+nearest-region-first with an early exit per structure, rather than
+guessing a sample size.
+
 ## Testing
 
 `gametest/NetherFloorBiomeGameTests.java`:
@@ -155,18 +170,28 @@ weaken or bypass any other part of the standard CI gate.
 - `realGenerationNeverProducesGlowstoneOrNetherStructuresAboveSeam` (renamed;
   same negative-control logic, now also covers the real fortress's own
   spawner/Nether-wart pieces rather than the removed ruin's).
-- `realGenerationProducesNetherFloorStructuresBelowSeam` (new): forces real
-  generation over the same shared 5x5-chunk `GEN_SAMPLE_RADIUS_CHUNKS` grid
-  the other real-generation tests in this class use (not widened -- see
-  "Known limitation: GameTestServer disables structure generation entirely"
-  above for why an earlier revision's wider grid was reverted), calling
-  `ChunkGenerator#createStructures` directly per chunk, and checks each of
-  the four new structures' own registered `Structure` holder via
+- `realGenerationProducesNetherFloorStructuresBelowSeam` (new): rather than
+  forcing a broad chunk grid and hoping a placement candidate falls inside
+  it (tried first; found to generate real starts but at a CI-budget-
+  breaking cost -- see "Known limitation: GameTestServer disables structure
+  generation entirely" below), this computes each structure_set's own
+  real placement candidate chunks directly via vanilla's own public
+  `RandomSpreadStructurePlacement#getPotentialStructureChunk` (the same
+  method the engine's own `isStructureChunk` check calls internally), in
+  nearest-region-first ("ring") order, generating and checking one
+  candidate at a time via `ChunkGenerator#createStructures` and
   `ChunkAccess#getStartForStructure(...).isValid()` -- not a block-signal
-  guess, and not merely that the structure/structure_set is registered.
-  Fails only if ALL FOUR are absent (see "Known limitation: fixed-reference-
-  height checks..." above for why any individual one can legitimately be
-  missing on a given sample).
+  guess, and not merely that the structure/structure_set is registered --
+  stopping each structure's own search the moment a valid start is found
+  (capped at `maxCandidatesPerTarget` per structure, so a structure that
+  genuinely never resolves nearby cannot blow the budget). For
+  `nether_fossil` specifically, a miss additionally logs every biome
+  sampled at the tried candidate columns, distinguishing a floor-search
+  miss (`soul_sand_valley` was present but no suitable floor found) from a
+  biome-eligibility miss (per John's follow-up, Jira comment 57580/57581).
+  Fails only if ALL FOUR are absent (see "Known limitation: fixed-
+  reference-height checks..." below for why any individual one can
+  legitimately be missing on a given sample).
 
 Built and verified with `./gradlew build -Pdynamicdimensions_version=0.10.0+cb83d221-dirty`
 (compile + unit tests: BUILD SUCCESSFUL) and a full local

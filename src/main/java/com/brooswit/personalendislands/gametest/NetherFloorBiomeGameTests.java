@@ -914,6 +914,30 @@ public final class NetherFloorBiomeGameTests {
         return chunkPositions;
     }
 
+    /**
+     * MINECRAFT-613: region-index offsets (rx, rz) forming the square ring
+     * at Chebyshev distance {@code ring} from the origin region (ring 0 is
+     * just {(0,0)}; ring 1 is the 8 cells surrounding it; etc.) -- used to
+     * try {@link net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement#getPotentialStructureChunk}
+     * candidates nearest-region-first, so a search can stop as soon as one
+     * resolves rather than forcing every candidate up front (Jira comment
+     * 57582).
+     */
+    private static List<int[]> ringOffsets(int ring) {
+        if (ring == 0) {
+            return List.of(new int[] {0, 0});
+        }
+        List<int[]> offsets = new ArrayList<>();
+        for (int x = -ring; x <= ring; x++) {
+            for (int z = -ring; z <= ring; z++) {
+                if (Math.max(Math.abs(x), Math.abs(z)) == ring) {
+                    offsets.add(new int[] {x, z});
+                }
+            }
+        }
+        return offsets;
+    }
+
     private static boolean regionHasBlock(ServerLevel level, List<ChunkPos> chunkPositions, int minY, int maxYExclusive, net.minecraft.world.level.block.Block block) {
         return firstBlockPos(level, chunkPositions, minY, maxYExclusive, block) != null;
     }
@@ -1105,76 +1129,120 @@ public final class NetherFloorBiomeGameTests {
         ServerLevel level = loadPresetOverworldTestDimension(helper.getLevel(), "real_gen_structures_test");
         RegistryAccess registryAccess = level.registryAccess();
         var structureRegistry = registryAccess.lookupOrThrow(Registries.STRUCTURE);
+        var structureSetRegistry = registryAccess.lookupOrThrow(Registries.STRUCTURE_SET);
 
-        java.util.Map<String, net.minecraft.world.level.levelgen.structure.Structure> toVerify = java.util.Map.of(
-                "nether_floor_fortress", structureRegistry.getOrThrow(ResourceKey.create(Registries.STRUCTURE,
-                        ResourceLocation.fromNamespaceAndPath(PersonalEndIslandsMod.MODID, "nether_floor_fortress"))).value(),
-                "nether_floor_bastion_remnant", structureRegistry.getOrThrow(ResourceKey.create(Registries.STRUCTURE,
-                        ResourceLocation.fromNamespaceAndPath(PersonalEndIslandsMod.MODID, "nether_floor_bastion_remnant"))).value(),
-                "nether_floor_nether_fossil", structureRegistry.getOrThrow(ResourceKey.create(Registries.STRUCTURE,
-                        ResourceLocation.fromNamespaceAndPath(PersonalEndIslandsMod.MODID, "nether_floor_nether_fossil"))).value(),
-                "nether_floor_ruined_portal_nether", structureRegistry.getOrThrow(ResourceKey.create(Registries.STRUCTURE,
-                        ResourceLocation.fromNamespaceAndPath(PersonalEndIslandsMod.MODID, "nether_floor_ruined_portal_nether"))).value());
+        record Target(String structureId, String structureSetId) {
+        }
+        List<Target> targets = List.of(
+                new Target("nether_floor_fortress", "nether_floor_fortress"),
+                new Target("nether_floor_bastion_remnant", "nether_floor_bastion_remnant"),
+                new Target("nether_floor_nether_fossil", "nether_floor_nether_fossils"),
+                new Target("nether_floor_ruined_portal_nether", "nether_floor_ruined_portals"));
 
-        // MINECRAFT-613: reuses the same GEN_SAMPLE_RADIUS_CHUNKS (5x5) grid
-        // the other real-generation tests in this class use -- per John's
-        // instruction (comment 57573/57574), this is NOT widened to
-        // compensate for the earlier zero-start result (that was a
-        // test-harness artifact, fixed below via the direct createStructures
-        // call, not a density problem). nether_fossil's own dense vanilla
-        // spacing (2 chunks) reliably finds at least one match in this
-        // grid; fortress/bastion/ruined_portal_nether (vanilla's own
-        // original 27/40-chunk spacing, unchanged) remain opportunistic,
-        // logged evidence here, same probabilistic caveat this repo's own
-        // former ruin test already established for a feature of similar
-        // density.
+        // MINECRAFT-613 (review follow-up, Jira comment 57578/57579/57582):
+        // a brute-force forced-generation sample large enough to reliably
+        // contain vanilla's own 27/40-chunk "random_spread" spacing
+        // (UNCHANGED from vanilla -- see "What this slice adds" above) was
+        // confirmed to find all four structures, but at a real-chunk-
+        // generation cost far too large for this repo's CI time budget.
+        // Rather than brute-force a wide area and hope a candidate chunk
+        // falls inside it, this computes the EXACT candidate chunk
+        // vanilla's own placement algorithm would pick, via the same
+        // public API the real engine uses
+        // (RandomSpreadStructurePlacement#getPotentialStructureChunk,
+        // called with the real level seed and the real registered
+        // structure_set's own placement) -- still 100% real production
+        // placement code (the same method the engine's own
+        // isStructureChunk check calls internally), just evaluated
+        // directly instead of discovered by scanning.
+        //
+        // Per John's budget follow-up (comment 57582): candidates are
+        // generated and checked ONE AT A TIME, per target, in increasing-
+        // distance ("spiral") region order, stopping that target's own
+        // search the moment a valid StructureStart is found -- not a
+        // batch of every candidate forced before any check runs. Each
+        // target is still capped (MAX_CANDIDATES_PER_TARGET) so a
+        // structure that genuinely never resolves near the origin (e.g.
+        // nether_fossil's own narrow `#minecraft:has_structure/
+        // nether_fossil` tag, soul_sand_valley only -- one of the rarer
+        // below-seam biomes per MINECRAFT-606's own doc) cannot blow the
+        // budget; the required assertion below still needs only ONE of
+        // the four to succeed.
         net.minecraft.server.level.ServerChunkCache chunkSource = (net.minecraft.server.level.ServerChunkCache) level.getChunkSource();
         net.minecraft.world.level.chunk.ChunkGenerator generator = chunkSource.getGenerator();
         net.minecraft.world.level.chunk.ChunkGeneratorStructureState generatorState = chunkSource.getGeneratorState();
-        List<ChunkPos> chunkPositions = new ArrayList<>();
-        for (int cx = -GEN_SAMPLE_RADIUS_CHUNKS; cx <= GEN_SAMPLE_RADIUS_CHUNKS; cx++) {
-            for (int cz = -GEN_SAMPLE_RADIUS_CHUNKS; cz <= GEN_SAMPLE_RADIUS_CHUNKS; cz++) {
-                ChunkPos chunkPos = new ChunkPos(cx, cz);
-                chunkPositions.add(chunkPos);
-                ChunkAccess chunk = level.getChunkSource().getChunk(chunkPos.x, chunkPos.z, ChunkStatus.FULL, true);
-                // See class Javadoc: GameTestServer hardcodes generateStructures=false,
-                // so the normal STRUCTURE_STARTS status task above never actually
-                // calls ChunkGenerator#createStructures -- call it directly here,
-                // same real method/arguments, no status-pipeline flag gate.
-                generator.createStructures(
-                        level.registryAccess(), generatorState, level.structureManager(), chunk, level.getServer().getStructureManager());
-            }
-        }
+        long levelSeed = generatorState.getLevelSeed();
+        int maxCandidatesPerTarget = 25;
 
         StringBuilder found = new StringBuilder();
         StringBuilder missing = new StringBuilder();
-        for (var entry : toVerify.entrySet()) {
+        for (Target target : targets) {
+            var structureSet = structureSetRegistry.getOrThrow(ResourceKey.create(Registries.STRUCTURE_SET,
+                    ResourceLocation.fromNamespaceAndPath(PersonalEndIslandsMod.MODID, target.structureSetId()))).value();
+            var placement = (net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement) structureSet.placement();
+            var structure = structureRegistry.getOrThrow(ResourceKey.create(Registries.STRUCTURE,
+                    ResourceLocation.fromNamespaceAndPath(PersonalEndIslandsMod.MODID, target.structureId()))).value();
+
+            // Per John's follow-up (comment 57580/57581): for nether_fossil
+            // specifically, distinguish "biome never eligible here" from
+            // "biome eligible, but no suitable floor found" -- both are
+            // real, distinct rejection reasons inside
+            // NetherFloorNetherFossilStructure#findGenerationPoint/
+            // Structure#isValidBiome, and this logs which one(s) were seen
+            // across the tried candidates rather than just "missing".
+            boolean isFossilTarget = target.structureSetId().equals("nether_floor_nether_fossils");
+            Set<String> fossilBiomesSeen = isFossilTarget ? new java.util.LinkedHashSet<>() : null;
+
             BlockPos startPos = null;
-            for (ChunkPos chunkPos : chunkPositions) {
-                ChunkAccess chunk = level.getChunkSource().getChunkNow(chunkPos.x, chunkPos.z);
-                if (chunk == null) {
-                    continue;
-                }
-                var start = chunk.getStartForStructure(entry.getValue());
-                if (start != null && start.isValid()) {
-                    startPos = start.getBoundingBox().getCenter();
-                    break;
+            int tried = 0;
+            outer:
+            for (int ring = 0; tried < maxCandidatesPerTarget; ring++) {
+                for (int[] offset : ringOffsets(ring)) {
+                    if (tried >= maxCandidatesPerTarget) {
+                        break outer;
+                    }
+                    tried++;
+                    ChunkPos chunkPos = placement.getPotentialStructureChunk(
+                            levelSeed, offset[0] * placement.spacing(), offset[1] * placement.spacing());
+                    ChunkAccess chunk = level.getChunkSource().getChunk(chunkPos.x, chunkPos.z, ChunkStatus.FULL, true);
+                    // See class Javadoc: GameTestServer hardcodes generateStructures=false,
+                    // so the normal STRUCTURE_STARTS status task above never actually
+                    // calls ChunkGenerator#createStructures -- call it directly here,
+                    // same real method/arguments, no status-pipeline flag gate.
+                    generator.createStructures(
+                            level.registryAccess(), generatorState, level.structureManager(), chunk, level.getServer().getStructureManager());
+                    var start = chunk.getStartForStructure(structure);
+                    if (start != null && start.isValid()) {
+                        startPos = start.getBoundingBox().getCenter();
+                        break outer;
+                    }
+                    if (fossilBiomesSeen != null) {
+                        var biome = level.getBiome(new BlockPos(chunkPos.getMiddleBlockX(), -40, chunkPos.getMiddleBlockZ()));
+                        fossilBiomesSeen.add(biome.unwrapKey().map(k -> k.location().toString()).orElse("<unregistered>"));
+                    }
                 }
             }
             if (startPos != null) {
-                found.append(entry.getKey()).append("@").append(startPos).append(' ');
+                found.append(target.structureId()).append("@").append(startPos).append(" (tried ").append(tried).append(") ");
             } else {
-                missing.append(entry.getKey()).append(' ');
+                missing.append(target.structureId()).append(" (tried ").append(tried).append(")");
+                if (fossilBiomesSeen != null) {
+                    missing.append(" biomesAtTriedColumns=").append(fossilBiomesSeen)
+                            .append(fossilBiomesSeen.contains("minecraft:soul_sand_valley")
+                                    ? " [biome eligible at least once -- rejection was a floor-search miss, not a biome miss]"
+                                    : " [soul_sand_valley never sampled at a tried column -- biome-eligibility miss, not a floor-search miss]");
+                }
+                missing.append(' ');
             }
         }
 
         helper.getLevel().getServer().sendSystemMessage(net.minecraft.network.chat.Component.literal(
                 "[MINECRAFT-613] realGenerationProducesNetherFloorStructuresBelowSeam levelSeed=" + level.getSeed()
-                        + " over " + chunkPositions.size() + " chunks: found=[" + found + "] missing=[" + missing + "]"));
+                        + " found=[" + found + "] missing=[" + missing + "]"));
 
         if (found.length() == 0) {
             throw new GameTestAssertException(
-                    "Real generation over the sample grid produced NONE of the four preset-local Nether "
+                    "Real generation at vanilla's own computed candidate chunks produced NONE of the four preset-local Nether "
                             + "structures (fortress/bastion_remnant/nether_fossil/ruined_portal_nether) -- missing=[" + missing + "]");
         }
 
