@@ -53,6 +53,29 @@ public final class ModAttachments {
                     "nether_floor_bedrock_seal_pending",
                     () -> AttachmentType.builder(() -> Boolean.FALSE).serialize(Codec.BOOL).build());
 
+    /**
+     * MINECRAFT-612 review follow-up (opus self-review, comment 57533):
+     * same no-retrofit-safe {@code false}-by-default polarity as
+     * {@link #NETHER_FLOOR_BEDROCK_SEAL_PENDING}, for
+     * {@link NetherFloorGlowstoneHandler}'s route-(2) native-decoration
+     * cleanup. An earlier head tracked "is this chunk fresh enough for
+     * that cleanup" in a volatile, in-memory set keyed off
+     * {@code isNewChunk()} -- lost exactly like {@code
+     * NETHER_FLOOR_GLOWSTONE_DECORATED}'s own pre-durable-attachment
+     * history (this class's own Javadoc) if the server stopped before
+     * the deferred decoration tick ran: the chunk reloads with
+     * {@code isNewChunk()} now false, the volatile marker gone, so the
+     * native cleanup would be skipped and the chunk marked decorated
+     * permanently. Durable here means that loss is impossible: only an
+     * actual {@code isNewChunk()} event ever sets this {@code true}, and
+     * it stays {@code true} -- surviving a restart -- until the cleanup
+     * it marks actually runs.
+     */
+    public static final DeferredHolder<AttachmentType<?>, AttachmentType<Boolean>> NETHER_FLOOR_GLOWSTONE_NATIVE_CLEANUP_PENDING =
+            ATTACHMENT_TYPES.register(
+                    "nether_floor_glowstone_native_cleanup_pending",
+                    () -> AttachmentType.builder(() -> Boolean.FALSE).serialize(Codec.BOOL).build());
+
     private ModAttachments() {
     }
 
