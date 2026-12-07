@@ -35,7 +35,7 @@ different here.
 ## 2. Two players get separate islands
 
 4. Have a second player join. Confirm their dimension id is a different
-   `personalendislands:island_<uuid>` than the first player's (from step
+   `personalend:island_<uuid>` than the first player's (from step
    2) -- two genuinely distinct dimensions, not the same one shared.
 
 ## 3. Marker survives unload/reload (explicitly required by this ticket)
