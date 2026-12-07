@@ -91,6 +91,24 @@ settings entirely), and the real Nether/End dimensions in this preset's own
 `nether_floor_overworld.json` still point at vanilla's own untouched
 settings, unchanged by this ticket.
 
+**Biome-tag enforcement (self-review finding, addressed without a code
+change):** a review pass raised that `NetherFloorFortressStructure` and
+`NetherFloorNetherFossilStructure` only override `findGenerationPoint`,
+not `isValidBiome`, so their JSON `biomes` tags might never actually
+constrain where a start lands. Checked directly against vanilla source:
+the real entry point every structure generates through is `Structure
+#generate`, which is *not* overridden by any of these four classes --
+it calls `this.findValidGenerationPoint(context)`, itself `this
+.findGenerationPoint(context).filter(stub -> isValidBiome(stub,
+context))`. Since `isValidBiome` reads `this.biomes()` (the same JSON
+`biomes` field, inherited unmodified from the base `Structure.settings`
+on all four classes), the biome-tag filter is applied automatically and
+identically to how vanilla's own `NetherFortressStructure`/
+`NetherFossilStructure` work -- neither of those override `isValidBiome`
+or `findValidGenerationPoint` either, for the same reason. No code change
+was needed; the two reviewed classes already enforce their own biome
+tags exactly like vanilla's.
+
 ## Known limitation: fixed-reference-height checks against a fluctuating seam
 
 Every one of vanilla's own structure-biome checks in this family samples a
@@ -147,18 +165,34 @@ weaken or bypass any other part of the standard CI gate.
 
 **Follow-up (Jira comment 57578/57579/57582): the createStructures fix
 alone did not pick where to look.** Once structures could generate at all,
-the test still needed candidate chunks within whatever area it forced --
-reusing the shared 5x5 `GEN_SAMPLE_RADIUS_CHUNKS` grid found none, because
-vanilla's own "random_spread" placement picks only one pseudo-random
-candidate chunk per spacing-sized region (27/40 chunks, unchanged from
-vanilla), so a 5-chunk-wide sample essentially never contains that
-region's own candidate. A much wider brute-force grid (confirmed locally
-to find all four) cost tens of minutes for this one test -- far outside
-budget. See "Testing" above for the actual fix: computing each
-structure_set's real candidate chunk directly via vanilla's own
-`RandomSpreadStructurePlacement#getPotentialStructureChunk`, tried
-nearest-region-first with an early exit per structure, rather than
-guessing a sample size.
+an added GameTest still needed candidate chunks within whatever area it
+forced -- reusing the shared 5x5 `GEN_SAMPLE_RADIUS_CHUNKS` grid found
+none, because vanilla's own "random_spread" placement picks only one
+pseudo-random candidate chunk per spacing-sized region (27/40 chunks,
+unchanged from vanilla), so a 5-chunk-wide sample essentially never
+contains that region's own candidate. A wider brute-force grid (confirmed
+locally to find all four) cost tens of minutes for this one test; a
+follow-up revision instead computed each structure_set's real candidate
+chunk directly via vanilla's own public
+`RandomSpreadStructurePlacement#getPotentialStructureChunk` (the same
+method the engine's own `isStructureChunk` check calls internally), tried
+nearest-region-first with an early exit per structure -- and, once
+requiring all four individually (not just one, per a separate self-review
+finding), that revision verified all four generate on this preset's real
+seed-0 world: fortress @ `BlockPos{x=312, y=-42, z=330}`, bastion_remnant @
+`BlockPos{x=235, y=-20, z=153}`, nether_fossil @ `BlockPos{x=-49, y=-44,
+z=76}`, ruined_portal_nether @ `BlockPos{x=274, y=-46, z=-305}` (full
+coordinates and the verified local `runGameTestServer` run are on the Jira
+ticket).
+
+**This GameTest was then removed** per John's explicit correction (Jira
+comment 57587): any `runGameTestServer`-based check boots a real
+Minecraft instance, which this repo's "no-boot checks where practical"
+default does not want for an added CI gate here, and the real structure-
+generation proof belongs in the one fresh Zippy playtest instead (see
+"Playtest route" below, using the exact coordinates already found above).
+No functional/production code changed as a result of this removal -- only
+the now-deleted GameTest and its `ringOffsets` helper.
 
 ## Testing
 
@@ -170,37 +204,14 @@ guessing a sample size.
 - `realGenerationNeverProducesGlowstoneOrNetherStructuresAboveSeam` (renamed;
   same negative-control logic, now also covers the real fortress's own
   spawner/Nether-wart pieces rather than the removed ruin's).
-- `realGenerationProducesNetherFloorStructuresBelowSeam` (new): rather than
-  forcing a broad chunk grid and hoping a placement candidate falls inside
-  it (tried first; found to generate real starts but at a CI-budget-
-  breaking cost -- see "Known limitation: GameTestServer disables structure
-  generation entirely" below), this computes each structure_set's own
-  real placement candidate chunks directly via vanilla's own public
-  `RandomSpreadStructurePlacement#getPotentialStructureChunk` (the same
-  method the engine's own `isStructureChunk` check calls internally), in
-  nearest-region-first ("ring") order, generating and checking one
-  candidate at a time via `ChunkGenerator#createStructures` and
-  `ChunkAccess#getStartForStructure(...).isValid()` -- not a block-signal
-  guess, and not merely that the structure/structure_set is registered --
-  stopping each structure's own search the moment a valid start is found
-  (capped at `maxCandidatesPerTarget` per structure, so a structure that
-  genuinely never resolves nearby cannot blow the budget). For
-  `nether_fossil` specifically, a miss additionally logs every biome
-  sampled at the tried candidate columns, distinguishing a floor-search
-  miss (`soul_sand_valley` was present but no suitable floor found) from a
-  biome-eligibility miss (per John's follow-up, Jira comment 57580/57581).
-  Per self-review follow-up (PR #12), requires a valid generated start for
-  EVERY one of the four individually -- all four are named ticket
-  requirements, so evidence that any single one works is not sufficient.
-  Verified on this preset's real seed-0 world: all four found cheaply
-  (fortress tried=1, bastion_remnant tried=1, nether_fossil tried=14,
-  ruined_portal_nether tried=5, out of a 169-candidate cap each) -- see
-  the Jira ticket for the exact coordinates.
+
+No GameTest asserts real generation of the four new structures (see
+"Known limitation: GameTestServer disables structure generation entirely"
+above for why, and why that path was tried and then removed) -- that
+evidence is the fresh Zippy playtest below instead.
 
 Built and verified with `./gradlew build -Pdynamicdimensions_version=0.10.0+cb83d221-dirty`
-(compile + unit tests: BUILD SUCCESSFUL) and a full local
-`./gradlew runGameTestServer -Pdynamicdimensions_version=0.10.0+cb83d221-dirty`
-on this exact head. Results recorded on the Jira ticket.
+(compile + unit tests: BUILD SUCCESSFUL) on this exact head.
 
 ## Playtest route
 
