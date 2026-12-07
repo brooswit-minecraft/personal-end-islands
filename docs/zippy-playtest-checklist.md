@@ -107,25 +107,38 @@ confirmed by the actual game event, not just by eye.
     transfer with no interception** (e.g. via server logs/a debug
     command) -- if you cannot confirm the event fired, report this step
     as "not verified," not as a pass.
-17. Now walk onto the fountain's own End Portal block (within a few
+17. **Setup**: this fresh world has no bed yet. Using the lit Overworld
+    Nether portal from section 3, go to the Overworld and place a bed
+    there, then sleep in it once to set it as your valid respawn point.
+    Have an operator teleport you back onto your island afterward.
+18. Now walk onto the fountain's own End Portal block (within a few
     blocks of `X=+5, Y=65, Z=0`) and confirm THAT crossing IS intercepted.
-    Exercise all three fallback tiers, in this order, to prove both the
-    branches and their priority (not just whichever one happens to be
-    available):
+    Exercise all three fallback tiers below, in this order, to prove
+    both the branches and their priority (not just whichever one
+    happens to be available). Each tier ends with you in the Overworld;
+    since the later tiers deliberately remove your way back through a
+    portal, use an operator `/teleport` back onto your island (the
+    dimension id recorded in section 3) to set up and re-trigger the
+    next tier -- do not rely on the fountain crossing itself to get you
+    back to the island between tiers.
     a. With the lit Overworld Nether portal from section 3 still
-       standing and your Overworld bed still valid, cross the fountain
-       portal and confirm you land safely beside that lit portal
-       (highest priority, even with a valid bed also available).
-    b. Extinguish or break that Overworld Nether portal (keep your bed
-       valid), cross the fountain portal again, and confirm you now
-       land at your valid Overworld bed.
-    c. Invalidate/remove that bed as well (no lit portal, no bed), cross
-       the fountain portal a third time, and confirm you now land at
-       Overworld world spawn.
+       standing and the bed from step 17 still valid, cross the
+       fountain portal and confirm you land safely beside that lit
+       portal (highest priority, even with a valid bed also available).
+    b. Operator-teleport back onto your island. Have an operator
+       extinguish or break that Overworld Nether portal (keep the bed
+       valid). Operator-teleport back onto your island's fountain
+       crossing point, cross the fountain portal again, and confirm you
+       now land at your valid Overworld bed.
+    c. Operator-teleport back onto your island. Have an operator
+       invalidate/remove that bed as well (no lit portal, no bed left).
+       Operator-teleport back onto your island's fountain crossing
+       point, cross the fountain portal a third time, and confirm you
+       now land at Overworld world spawn.
 
 ## 6. Natural-survival spawn runs (the two heaviest GameTest removals)
 
-18. In the Overworld, below the local seam (see
+19. In the Overworld, below the local seam (see
     `docs/overworld-nether-climate-sampling.md` for the current seam/
     boundary conventions), stand in a real Nether-biome area with
     `doMobSpawning` on and natural light conditions for several minutes.
@@ -133,7 +146,7 @@ confirmed by the actual game event, not just by eye.
     Piglin, Hoglin, Magma Cube -- see
     `docs/overworld-nether-floor-mobs-and-glowstone.md` for the full
     list) spawn naturally, without forcing/summoning anything.
-19. Confirm ordinary surface Overworld spawns elsewhere on the map are
+20. Confirm ordinary surface Overworld spawns elsewhere on the map are
     unaffected (no Nether mobs spawning above the seam).
 
 ## Reporting
