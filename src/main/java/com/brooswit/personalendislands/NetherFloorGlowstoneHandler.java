@@ -235,20 +235,50 @@ public final class NetherFloorGlowstoneHandler {
      * "what's a safe glowstone write" for both routes.
      */
     static WorldGenLevel seamGuardedLevel(WorldGenLevel level) {
-        InvocationHandler handler = (proxy, method, args) -> {
-            if (method.getName().equals("setBlock")
-                    && args != null && args.length >= 2
-                    && args[0] instanceof BlockPos pos
-                    && args[1] instanceof BlockState state) {
-                double seam = NetherFloorOverworldPreset.seamHeight(level, pos.getX(), pos.getZ());
-                if (shouldRejectWrite(state.is(Blocks.GLOWSTONE), pos.getY(), seam)) {
-                    return false;
-                }
+        return interceptingProxy(WorldGenLevel.class, level, "setBlock", args -> {
+            // MINECRAFT-612 review follow-up (John, comment 57551): checked
+            // in this exact order deliberately -- state.is(GLOWSTONE) is a
+            // cheap identity check, NetherFloorOverworldPreset#seamHeight
+            // samples a real density function. An earlier head computed the
+            // seam unconditionally before checking the block type, so every
+            // unrelated feature/vanilla write during decoration paid for a
+            // noise sample it never needed. Short-circuiting on
+            // non-glowstone first means only an actual glowstone candidate
+            // ever reaches the density function at all.
+            if (!(args.length >= 2 && args[0] instanceof BlockPos pos && args[1] instanceof BlockState state)) {
+                return false;
             }
-            return method.invoke(level, args);
+            if (!state.is(Blocks.GLOWSTONE)) {
+                return false;
+            }
+            double seam = NetherFloorOverworldPreset.seamHeight(level, pos.getX(), pos.getZ());
+            return shouldRejectWrite(true, pos.getY(), seam);
+        });
+    }
+
+    /**
+     * MINECRAFT-612 review follow-up (John, comment 57551): the reusable
+     * {@link Proxy} machinery behind {@link #seamGuardedLevel}, pulled out
+     * so {@code NetherFloorGlowstoneGuardTest} can drive this EXACT
+     * mechanism -- not a reimplementation of it -- against a throwaway,
+     * non-Minecraft interface with a recording delegate and an injected
+     * rejection predicate, confirming a rejected call never reaches the
+     * delegate and an allowed one does, with zero engine/registry
+     * dependency.
+     *
+     * @param type             the interface to proxy.
+     * @param delegate         the real instance every non-rejected call is forwarded to, via reflection (so its own concrete override always runs, default-interface-method or not).
+     * @param interceptedMethod only a call to a method with this exact name is ever considered for rejection; every other method always forwards.
+     * @param shouldReject     given that intercepted method's arguments, whether to reject (return {@code false}, never forwarding) this specific call.
+     */
+    static <T> T interceptingProxy(Class<T> type, T delegate, String interceptedMethod, java.util.function.Predicate<Object[]> shouldReject) {
+        InvocationHandler handler = (proxy, method, args) -> {
+            if (method.getName().equals(interceptedMethod) && args != null && shouldReject.test(args)) {
+                return false;
+            }
+            return method.invoke(delegate, args);
         };
-        return (WorldGenLevel) Proxy.newProxyInstance(
-                NetherFloorGlowstoneHandler.class.getClassLoader(), new Class<?>[] {WorldGenLevel.class}, handler);
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type}, handler));
     }
 
     /**
