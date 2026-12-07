@@ -38,54 +38,80 @@ different here.
    `personalend:island_<uuid>` than the first player's (from step
    2) -- two genuinely distinct dimensions, not the same one shared.
 
-## 3. Marker survives unload/reload (explicitly required by this ticket)
+## 3. Marker survives unload/reload AND a vanilla Nether portal routes you back to your own island
 
-5. As player 1, place a distinct marker block (e.g. a gold block) at a
+John's correction (MINECRAFT-598 comment 57628): an initialized Overworld
+login does **not** auto-return you to your island, and a Nether portal
+**built on the island itself is not intercepted** -- the redirect only
+fires for a portal built in the Overworld. Combining the old separate
+§3/§6 into one sequence avoids relying on either wrong assumption.
+
+5. As player 1 on your own island, **record your island's dimension id**
+   (from F3, per section 1) for comparison later.
+6. Place a distinct marker block (e.g. a gold block) at a
    clearly-remembered spot near spawn -- for example 5 blocks straight up
    from the island's own spawn point (block coordinates `X=0, Y=69, Z=0`
    relative to the island's own origin, matching the GameTest fixture's
    own marker offset).
-6. Leave the island back to the Overworld (or disconnect).
-7. **Fully restart the server process** (not just a relog) -- this
+7. Leave the island back to the Overworld (or disconnect).
+8. **Fully restart the server process** (not just a relog) -- this
    guarantees a real unload-then-reload disk round trip of the dynamic
    dimension, the one behavior a `FakePlayer`-based GameTest's
    in-process-only unload/reload can't fully stand in for.
-8. Rejoin as player 1. Confirm you're routed back to the SAME island
-   dimension id as step 2, and the marker block from step 5 is still
-   there, unchanged.
+9. Rejoin as player 1. You will land back in the Overworld, **not**
+   automatically on your island -- that is expected, not a bug.
+10. Build and light a normal Nether portal **in the Overworld** (not on
+    the island -- an island-built portal is not intercepted) and step
+    through it with your feet at `Y>=0`.
+11. Confirm you arrive back at the SAME island dimension id recorded in
+    step 5, not the real Nether and not another player's island, and
+    that the marker block from step 6 is still there, unchanged.
 
 ## 4. Visitor mode on a foreign island
 
-9. As player 2, travel to player 1's island (however this build exposes
-   that -- e.g. following them through their portal, or an existing
-   visit command if one exists in this build).
-10. Confirm player 2 is forced into Adventure mode while present on
-    player 1's island (cannot break/place blocks), and reverts to
-    Survival immediately on leaving.
+John's correction: player 2 cannot reach player 1's island by following
+their portal (an Overworld Nether portal always routes its own user back
+to *their own* island, per section 3 above) -- visiting a foreign island
+needs a real second login plus an operator teleport.
 
-## 5. Fountain's unrelated-transfer exemption
+12. Confirm a second real test login is actually available for this
+    playtest. **If a second real login is not available, mark this
+    section unchecked/not verified rather than substituting a single
+    account, a bot, or skipping ahead.**
+13. With that second login, join in Survival, then have an operator
+    `/teleport` that second player into player 1's already-loaded
+    island dimension.
+14. Confirm player 2 is forced into Adventure mode while present there
+    (cannot break/place blocks).
+15. Confirm player 2 reverts to Survival immediately on leaving.
 
-11. On your own island, stand well away from the exit fountain
+## 5. Fountain's return priority and unrelated-transfer exemption
+
+John's correction: the fountain's actual return priority is (1) a safe
+landing beside the player's last-used **lit** Overworld Nether portal,
+then (2) a valid Overworld bed, then (3) Overworld world spawn -- not
+just bed-or-spawn. Also, the unrelated-transfer exemption must be
+confirmed by the actual game event, not just by eye.
+
+16. On your own island, stand well away from the exit fountain
     (the prebuilt structure near `X=+5, Y=65, Z=0` relative to the
     island origin) and try any unrelated End-ward transfer available in
     this build (e.g. an admin teleport to the End, if permitted for
-    testing) -- confirm it is NOT redirected back to the Overworld; it
-    should behave like a normal transfer to the real End.
-12. Now walk onto the fountain's own End Portal block (within a few
-    blocks of `X=+5, Y=65, Z=0`) and confirm THAT crossing IS intercepted
-    and redirects you to the Overworld (your saved bed/respawn point, or
-    world spawn if none) instead of the real End.
+    testing). **Only count this as verified if you can confirm
+    `EntityTravelToDimensionEvent` actually fired for a real End
+    transfer with no interception** (e.g. via server logs/a debug
+    command) -- if you cannot confirm the event fired, report this step
+    as "not verified," not as a pass.
+17. Now walk onto the fountain's own End Portal block (within a few
+    blocks of `X=+5, Y=65, Z=0`) and confirm THAT crossing IS intercepted.
+    If you have a lit Overworld Nether portal from section 3 still
+    standing, confirm you land safely beside it; otherwise confirm you
+    land at your valid Overworld bed, or world spawn if you have
+    neither.
 
-## 6. Vanilla Nether portal redirects to your own island
+## 6. Natural-survival spawn runs (the two heaviest GameTest removals)
 
-13. Build and light a normal Nether portal on your island (or use an
-    existing one if this preset provides one) and step through.
-14. Confirm you land back on YOUR OWN island dimension, not the real
-    Nether and not another player's island.
-
-## 7. Natural-survival spawn runs (the two heaviest GameTest removals)
-
-15. In the Overworld, below the local seam (see
+18. In the Overworld, below the local seam (see
     `docs/overworld-nether-climate-sampling.md` for the current seam/
     boundary conventions), stand in a real Nether-biome area with
     `doMobSpawning` on and natural light conditions for several minutes.
@@ -93,7 +119,7 @@ different here.
     Piglin, Hoglin, Magma Cube -- see
     `docs/overworld-nether-floor-mobs-and-glowstone.md` for the full
     list) spawn naturally, without forcing/summoning anything.
-16. Confirm ordinary surface Overworld spawns elsewhere on the map are
+19. Confirm ordinary surface Overworld spawns elsewhere on the map are
     unaffected (no Nether mobs spawning above the seam).
 
 ## Reporting
