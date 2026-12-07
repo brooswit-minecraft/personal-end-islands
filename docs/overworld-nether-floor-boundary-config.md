@@ -95,17 +95,27 @@ chunk-seam handling is needed: every world column belongs to exactly one
 chunk, so sealing each chunk's own columns in full already seals every
 seam between neighbors.
 
-**Fresh chunks only, deliberately not retried on later loads** -- the same
-accepted trade-off `NetherFloorRuinHandler` already documents: gating
-strictly on `isNewChunk()` guarantees this never retroactively rewrites a
-chunk a player already generated and explored under an older build (the
-"no blanket existing-world rewrites" constraint), at the cost of a queued
-seal being lost (not retried) if the server stops before its one-per-tick
-turn. A durable "not yet sealed" attachment (the pattern
-`NetherFloorGlowstoneHandler` uses for retry-safety) was considered and
-rejected specifically because it re-checks on every load regardless of
-`isNewChunk()` -- which would also retrofit the seal onto chunks generated
-by a pre-MINECRAFT-612 build of this mod.
+**Durable and retryable, without ever retrofitting a pre-feature chunk**
+(review follow-up on this ticket): an earlier head queued the seal purely
+in an in-memory, one-per-tick-drained queue keyed off `isNewChunk()` --
+same shape as `NetherFloorRuinHandler`'s accepted trade-off for its rare,
+non-essential structure, but review correctly flagged that trade-off as
+unacceptable for this required safety guarantee: a chunk that unloaded (or
+a server that stopped) before its turn in that drain would never be
+reconsidered, permanently leaving its floor open.
+
+The fix uses `ModAttachments#NETHER_FLOOR_BEDROCK_SEAL_PENDING`, a durable
+per-chunk flag serialized with the chunk itself -- but with the *opposite*
+default polarity from `NetherFloorGlowstoneHandler`'s own durable
+attachment: `false` ("nothing to do") by default, so a chunk generated
+before this feature existed -- which never has this attachment explicitly
+set to anything -- is never touched, no matter how many times it is
+reloaded. Only an actual `isNewChunk()` generation event ever sets it
+`true` ("seal pending") in the first place; every subsequent load (new or
+not) re-queues any chunk whose durable flag is still `true`, so a seal
+lost before its tick turn is retried the next time that same chunk loads,
+rather than silently dropped. The flag flips back to `false` only once the
+seal has actually been applied.
 
 ## Manual verification (fresh Zippy sandbox, one pass)
 
@@ -115,6 +125,6 @@ Per the ticket's test plan -- not a GameTest, not part of normal CI:
    (not flat), using `netherFloorLowerY`/`netherFloorUpperY` defaults.
 2. Confirm a continuous bottom (no visible void holes) across several
    chunks, including at least one cave/lava crossing near the world floor.
-3. Confirm the bedrock seal is fresh-chunks-only: a chunk generated before
-   this change (or before revisiting with an older build) is not
-   retroactively resealed just by reloading it.
+3. Confirm the bedrock seal is not retroactive: a chunk generated before
+   this change (or under an older build) is not resealed just by reloading
+   it, since its durable flag was never set `true`.

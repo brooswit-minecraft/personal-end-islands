@@ -35,6 +35,24 @@ public final class ModAttachments {
                     "nether_floor_glowstone_decorated",
                     () -> AttachmentType.builder(() -> Boolean.FALSE).serialize(Codec.BOOL).build());
 
+    /**
+     * MINECRAFT-612 review follow-up: {@code false} ("no seal pending") by
+     * default so a chunk generated before this feature existed -- which
+     * never has this attachment explicitly set -- is never touched; only
+     * {@link NetherFloorBedrockFloorHandler#onChunkLoad} setting this
+     * {@code true} at an actual {@code isNewChunk()} generation event ever
+     * marks a chunk as needing the bedrock-floor seal. Unlike
+     * {@link #NETHER_FLOOR_GLOWSTONE_DECORATED}'s "undecorated" default
+     * (safe to retrofit -- glowstone is purely additive), this default
+     * must never cause a retrofit onto an existing save, so it is
+     * deliberately the opposite polarity: {@code false} means nothing to
+     * do, not "not yet done".
+     */
+    public static final DeferredHolder<AttachmentType<?>, AttachmentType<Boolean>> NETHER_FLOOR_BEDROCK_SEAL_PENDING =
+            ATTACHMENT_TYPES.register(
+                    "nether_floor_bedrock_seal_pending",
+                    () -> AttachmentType.builder(() -> Boolean.FALSE).serialize(Codec.BOOL).build());
+
     private ModAttachments() {
     }
 
