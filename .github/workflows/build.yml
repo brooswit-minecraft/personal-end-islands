@@ -26,6 +26,13 @@ jobs:
       - name: Test GameTest CI guard logic
         run: bash scripts/ci/test-gametest-guard.sh
 
+      # MINECRAFT-607: same reasoning as the guard test above -- a unit
+      # test of the stall-watchdog's own is_stalled() decision, against
+      # synthetic now/last-change timestamps, before it's trusted to run
+      # unattended for up to 2700s below.
+      - name: Test GameTest stall-watchdog logic
+        run: bash scripts/ci/test-gametest-stall-watchdog.sh
+
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -142,14 +149,27 @@ jobs:
       # pass, 137/143 signal kills, JVM crash codes, etc.), not just 124,
       # and additionally still requires the real "All dimensions are saved"
       # shutdown-completion line, not just "GAME TESTS COMPLETE".
+      # MINECRAFT-607, John's comment 57599: detect lack of progress based
+      # on healthy run timings and capture a JVM thread dump before
+      # failing -- the safety cap (2700s), the exact-failure-set
+      # verification below, the clean-shutdown check and the JAR gates are
+      # all unchanged; this only adds diagnostic evidence ahead of the
+      # existing kill, it does not shorten the cap or retry anything.
+      # gametest-stall-watchdog.sh polls gametest-output.log in the
+      # background for the whole run and is killed once gradle exits
+      # (success, known failures, or outer-timeout kill) either way.
       - name: Run GameTest fixture
         continue-on-error: true
         timeout-minutes: 50
         shell: bash
         run: |
           set +e
-          timeout 2700 ./gradlew runGameTestServer --no-daemon -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }} 2>&1 | tee gametest-output.log
+          : > gametest-output.log
+          bash scripts/ci/gametest-stall-watchdog.sh gametest-output.log gametest-stall-dump.log &
+          WATCHDOG_PID=$!
+          timeout 2700 ./gradlew runGameTestServer --no-daemon -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }} 2>&1 | tee -a gametest-output.log
           echo "gradle_exit=${PIPESTATUS[0]}" > gametest-exit.env
+          kill "$WATCHDOG_PID" 2>/dev/null || true
           cat gametest-exit.env
 
       - name: Verify GameTest failures match the known FakePlayer limitation exactly
@@ -282,3 +302,4 @@ jobs:
           path: |
             gametest-output.log
             gametest-exit.env
+            gametest-stall-dump.log
