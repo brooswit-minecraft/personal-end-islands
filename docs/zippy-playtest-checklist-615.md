@@ -90,32 +90,39 @@ after purely by observation -- never by breaking or replacing the
 anchor, which would itself change the thing being measured.
 
 7. In the vanilla Nether, place and charge a respawn anchor at a known
-   position `<x> <y> <z>` to a known charge level, and use it
+   position `<x> <y> <z>` to a known, specific charge level `N`
+   (1-4 -- note the exact number of glowstone you used), and use it
    (right-click while it has charge) so it becomes your saved respawn
-   point. Record the exact charge level via a non-destructive read
-   explicitly scoped to the Nether (so it inspects that block
-   regardless of which dimension you are standing in when you run it):
-   `/execute in minecraft:the_nether run data get block <x> <y> <z> Charges`.
-   Record your saved respawn point the same read-only way, as an
-   operator -- `/data get entity` accepts exactly one NBT path per
-   call, so run these four separately: `/data get entity @s
-   SpawnDimension`, `/data get entity @s SpawnX`, `/data get entity @s
-   SpawnY`, and `/data get entity @s SpawnZ`. These read the player's
-   own saved-respawn NBT fields directly and never modify them.
+   point. A respawn anchor's charge is block STATE (`charges=N`), not
+   block-entity NBT -- it has no block entity at all, so a `/data get
+   block` read is rejected outright. Confirm the exact charge level
+   with a non-destructive, dimension-pinned block-state check instead:
+   `/execute in minecraft:the_nether if block <x> <y> <z> minecraft:respawn_anchor[charges=N] run say anchor charge confirmed at N`
+   (substitute your actual charge level for `N`; expect the "confirmed"
+   message -- if it does not print, your recorded `N` is wrong, fix it
+   before continuing). Record your saved respawn point the same
+   read-only way, as an operator -- `/data get entity` accepts exactly
+   one NBT path per call, so run these four separately: `/data get
+   entity @s SpawnDimension`, `/data get entity @s SpawnX`, `/data get
+   entity @s SpawnY`, and `/data get entity @s SpawnZ`. These read the
+   player's own saved-respawn NBT fields directly and never modify
+   them.
 8. Ensure you have no valid Overworld bed and no lit Overworld portal
    remembered (clear both, per section 5c of the MINECRAFT-614
    checklist).
 9. Cross the island's fountain portal. Confirm you land at Overworld
    world spawn -- NOT the Nether, and not at the anchor.
 10. Re-run the exact same five read-only commands from step 7 at the
-    same `<x> <y> <z>` -- the `/execute in minecraft:the_nether run
-    data get block ...` anchor read (now run from the Overworld, which
-    is exactly why the dimension is pinned explicitly rather than left
-    to whichever dimension you happen to be standing in), then the four
+    same `<x> <y> <z>` with the same `N` -- the dimension-pinned
+    `/execute in minecraft:the_nether if block ... [charges=N] run say
+    ...` anchor check (now run from the Overworld, which is exactly
+    why the dimension is pinned explicitly rather than left to
+    whichever dimension you happen to be standing in), then the four
     separate `/data get entity @s SpawnDimension`/`SpawnX`/`SpawnY`/`SpawnZ`
     calls -- without breaking, replacing, or otherwise interacting with
-    the anchor. Confirm every value is UNCHANGED from step 7 -- the
-    fallback lookup never read or consumed the real anchor data.
+    the anchor. Confirm the "confirmed" message still prints for the
+    SAME `N`, and every saved-respawn value is UNCHANGED from step 7 --
+    the fallback lookup never read or consumed the real anchor data.
 
 ## Reporting
 
