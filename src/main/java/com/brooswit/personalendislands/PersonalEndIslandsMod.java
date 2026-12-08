@@ -25,5 +25,6 @@ public class PersonalEndIslandsMod {
         NeoForge.EVENT_BUS.register(NetherFloorBedrockFloorHandler.class);
         NeoForge.EVENT_BUS.register(NetherFloorZombificationHandler.class);
         NeoForge.EVENT_BUS.register(NetherFloorNetherClimate.class);
+        DevOnlyTravelProbeCommand.register(modEventBus);
     }
 }
