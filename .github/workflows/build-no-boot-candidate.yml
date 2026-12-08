@@ -1,0 +1,103 @@
+name: Build (no-boot candidate)
+
+# MINECRAFT-614, John's comments 57655/57656/57657: a CANDIDATE release
+# gate for review only -- it does not replace, weaken, or run alongside
+# `build.yml` on `main` or on pull requests. Only triggers on pushes to
+# this one candidate branch and on manual dispatch, so it never touches
+# the protected gate `main`/PRs actually rely on today. If and when this
+# candidate is reviewed and accepted, switching `main` over is a separate,
+# later decision -- not made by this file's existence.
+#
+# This is everything `build.yml` already does up through
+# `./gradlew build` (which already runs all no-boot JUnit as part of
+# Gradle's own `test` lifecycle task, and already fails the whole job if
+# any of them fail) plus the checksum/upload steps, with the boot-based
+# `runGameTestServer` step and its known-failure-set verification
+# removed entirely. No new automated Minecraft boot is added anywhere in
+# this file.
+on:
+  push:
+    branches: [minecraft-614-no-boot-gate-candidate]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout personalendislands
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # Same pinned-source dependency dance as build.yml -- see
+      # docs/dynamicdimensions-dependency.md. Unchanged from the existing
+      # gate; this candidate does not alter how the dependency is built.
+      - name: Checkout mojarn (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: TeamGalacticraft/mojarn
+          ref: beb2addf7ec99a398b6a243cdcec73f4f33f6b01
+          path: deps/mojarn
+          persist-credentials: false
+
+      - name: Checkout DynamicDimensions (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: TeamGalacticraft/DynamicDimensions
+          ref: cb83d221d3b6688dab267bafe496cf34f349846a
+          path: deps/dynamicdimensions
+          persist-credentials: false
+
+      - name: Substitute local mojarn build in DynamicDimensions
+        run: |
+          sed -i "1a\\    includeBuild(\"${{ github.workspace }}/deps/mojarn\")" deps/dynamicdimensions/settings.gradle.kts
+          head -n 5 deps/dynamicdimensions/settings.gradle.kts
+
+      - name: Publish DynamicDimensions to mavenLocal
+        working-directory: deps/dynamicdimensions
+        run: ./gradlew :neoforge:publishToMavenLocal --no-daemon
+
+      - name: Capture published DynamicDimensions version
+        id: dd_version
+        working-directory: deps/dynamicdimensions
+        run: |
+          VERSION=$(./gradlew :neoforge:properties -q --no-daemon | sed -n 's/^version: //p')
+          if [ -z "$VERSION" ]; then
+            echo "Could not determine the published DynamicDimensions version from :neoforge:properties"
+            exit 1
+          fi
+          echo "Captured published version: $VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      # This is the entire fast-check gate: compile plus every no-boot
+      # JUnit test under src/test/ (Gradle's `build` lifecycle depends on
+      # `test`). No `runGameTestServer`, no known-failure-set dance. A
+      # real failure here (see docs/no-boot-gate-candidate-evidence.md for
+      # the recorded negative-control run) fails this step and GitHub
+      # Actions skips every step below by default -- no `continue-on-error`
+      # anywhere in this file, so a red build step here never reaches the
+      # checksum/upload steps.
+      - name: Build personalendislands (compile + no-boot JUnit)
+        run: ./gradlew build --no-daemon -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
+
+      - name: Compute jar checksum
+        run: |
+          cd build/libs
+          sha256sum *.jar | tee personalendislands.jar.sha256
+
+      - name: Upload jar artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: personalendislands-jar
+          path: |
+            build/libs/*.jar
+            build/libs/*.sha256
