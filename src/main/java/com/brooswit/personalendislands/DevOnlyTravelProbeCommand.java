@@ -1,26 +1,49 @@
 package com.brooswit.personalendislands;
 
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.context.CommandContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.portal.DimensionTransition;
 import net.minecraft.world.phys.Vec3;
-import net.neoforged.bus.api.IEventBus;
+import net.neoforged.bus.api.EventPriority;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
+import net.neoforged.neoforge.event.entity.EntityTravelToDimensionEvent;
 
 /**
- * MINECRAFT-614, John's comment 57645/57646: a nonshipping diagnostic for
- * Tayne's loopback-only Zippy session. Confirms whether the real
- * {@code EntityTravelToDimensionEvent} hook actually fires (and is NOT
- * cancelled) for an unrelated End-ward transfer, by driving the player
+ * MINECRAFT-614, John's comments 57645/57646/57649: a nonshipping
+ * diagnostic for Tayne's loopback-only Zippy session. Confirms whether the
+ * real {@code EntityTravelToDimensionEvent} hook actually fires (and is
+ * NOT cancelled) for an unrelated End-ward transfer, by driving the player
  * through the exact same production entry point the fountain handler
  * itself uses -- {@code ServerPlayer#changeDimension(DimensionTransition)}
  * -- rather than hand-constructing the event the way the existing (and
  * currently non-passing under FakePlayer) GameTest does. An ordinary
  * {@code /tp} never calls this method and so can't prove the hook fired.
+ *
+ * <p>Comment 57649's corrections from John's source review of the first
+ * version of this file:
+ * <ul>
+ *   <li>{@code RegisterCommandsEvent} fires on the NeoForge game event bus
+ *   ({@code NeoForge.EVENT_BUS}), not the mod-loading bus passed into the
+ *   mod constructor -- the first version wired it to the wrong bus
+ *   entirely, so the command would never have actually registered.</li>
+ *   <li>Cancellation must be read directly off the real captured
+ *   {@code EntityTravelToDimensionEvent} instance, not inferred from
+ *   {@code changeDimension}'s return value. A {@code LOWEST}-priority
+ *   capture listener on the same bus records the live event object (after
+ *   every other handler, including this mod's own, has already had its
+ *   chance to cancel it) so the command reports the event's own
+ *   {@link EntityTravelToDimensionEvent#isCanceled()} and
+ *   {@link EntityTravelToDimensionEvent#getDimension()} directly.</li>
+ * </ul>
  *
  * <p>Only registered when the server is started with
  * {@code -Dpersonalendislands.devprobe=true}. A normal build, CI run, or
@@ -33,14 +56,35 @@ public final class DevOnlyTravelProbeCommand {
 
     private static final String ENABLE_PROPERTY = "personalendislands.devprobe";
 
+    /**
+     * Set by {@link #captureTravelEvent} just before {@code changeDimension}
+     * returns, so {@link #run} can read the event's own final state rather
+     * than guessing from the return value. Single-threaded on the server
+     * tick thread, so a plain field (no synchronization) is fine here.
+     */
+    private static EntityTravelToDimensionEvent lastCapturedEvent;
+
     private DevOnlyTravelProbeCommand() {
     }
 
-    public static void register(IEventBus modEventBus) {
+    public static void register() {
         if (!Boolean.getBoolean(ENABLE_PROPERTY)) {
             return;
         }
-        modEventBus.addListener(DevOnlyTravelProbeCommand::onRegisterCommands);
+        NeoForge.EVENT_BUS.addListener(DevOnlyTravelProbeCommand::onRegisterCommands);
+        NeoForge.EVENT_BUS.register(DevOnlyTravelProbeCommand.class);
+    }
+
+    /**
+     * {@code LOWEST} so this always observes the event strictly after this
+     * mod's own {@code PlayerEventHandler#onTravelToDimension} (default/
+     * {@code NORMAL} priority) has already run and made its cancellation
+     * decision -- this must reflect the real, final state, not a snapshot
+     * taken before the mod's own handler even saw the event.
+     */
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void captureTravelEvent(EntityTravelToDimensionEvent event) {
+        lastCapturedEvent = event;
     }
 
     private static void onRegisterCommands(RegisterCommandsEvent event) {
@@ -50,17 +94,17 @@ public final class DevOnlyTravelProbeCommand {
                 .executes(DevOnlyTravelProbeCommand::run));
     }
 
-    private static int run(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context) {
+    private static int run(CommandContext<CommandSourceStack> context) {
         CommandSourceStack source = context.getSource();
         if (!(source.getEntity() instanceof ServerPlayer player)) {
-            source.sendFailure(net.minecraft.network.chat.Component.literal(
+            source.sendFailure(Component.literal(
                     "pei_devprobe_end_transfer must be run by a real connected player, not the console."));
             return 0;
         }
 
         ServerLevel realEnd = player.serverLevel().getServer().getLevel(Level.END);
         if (realEnd == null) {
-            source.sendFailure(net.minecraft.network.chat.Component.literal("Could not load the real End level."));
+            source.sendFailure(Component.literal("Could not load the real End level."));
             return 0;
         }
 
@@ -73,23 +117,46 @@ public final class DevOnlyTravelProbeCommand {
                 realEnd, endSpawn, Vec3.ZERO, player.getYRot(), player.getXRot(),
                 DimensionTransition.PLAY_PORTAL_SOUND);
 
-        source.sendSuccess(() -> net.minecraft.network.chat.Component.literal(
+        source.sendSuccess(() -> Component.literal(
                 "[pei_devprobe] Calling the real changeDimension hook now (this performs an actual transfer if uncancelled)..."), false);
 
-        net.minecraft.world.entity.Entity result = player.changeDimension(probe);
+        lastCapturedEvent = null;
+        Entity result = player.changeDimension(probe);
+        EntityTravelToDimensionEvent captured = lastCapturedEvent;
+
+        if (captured == null) {
+            source.sendFailure(Component.literal(
+                    "[pei_devprobe] No EntityTravelToDimensionEvent was observed at all -- "
+                            + "the capture listener never fired. This itself is unexpected and needs investigation "
+                            + "before trusting any other result here."));
+            return 0;
+        }
+
+        boolean canceled = captured.isCanceled();
+        var eventDimension = captured.getDimension();
+        source.sendSuccess(() -> Component.literal(
+                "[pei_devprobe] Real EntityTravelToDimensionEvent captured: isCanceled()="
+                        + canceled + ", event target dimension=" + eventDimension.location()), false);
+
+        if (canceled) {
+            source.sendSuccess(() -> Component.literal(
+                    "[pei_devprobe] CANCELED -- changeDimension returned "
+                            + (result == null ? "null" : "non-null") + ". This would be a bug for an "
+                            + "unrelated transfer with no portal block nearby."), false);
+            return 1;
+        }
 
         if (result == null) {
-            source.sendSuccess(() -> net.minecraft.network.chat.Component.literal(
-                    "[pei_devprobe] changeDimension returned null -- the travel event was CANCELLED. "
-                            + "This would be a bug for an unrelated transfer with no portal block nearby."), false);
-            return 1;
+            source.sendFailure(Component.literal(
+                    "[pei_devprobe] Event reported isCanceled()=false but changeDimension still returned null -- "
+                            + "inconsistent, investigate."));
+            return 0;
         }
 
         Level landedIn = result.level();
         boolean reachedRealEnd = landedIn.dimension() == Level.END;
-        source.sendSuccess(() -> net.minecraft.network.chat.Component.literal(
-                "[pei_devprobe] changeDimension returned non-null -- the travel event fired UNCANCELED. "
-                        + "Landed in: " + landedIn.dimension().location()
+        source.sendSuccess(() -> Component.literal(
+                "[pei_devprobe] UNCANCELED, as expected. Landed in: " + landedIn.dimension().location()
                         + (reachedRealEnd ? " (the real End, as expected)" : " (NOT the real End -- unexpected, investigate)")), false);
         return 1;
     }
