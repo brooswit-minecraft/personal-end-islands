@@ -12,18 +12,10 @@ public class PersonalEndIslandsMod {
     public static final String MODID = "personalendislands";
 
     public PersonalEndIslandsMod(IEventBus modEventBus, ModContainer modContainer) {
-        modContainer.registerConfig(ModConfig.Type.SERVER, NetherFloorBoundaryConfig.SPEC);
-        ModAttachments.register(modEventBus);
-        ModBiomeSources.register(modEventBus);
-        ModDensityFunctions.register(modEventBus);
-        ModChunkGenerators.register(modEventBus);
-        ModStructureTypes.register(modEventBus);
+        modContainer.registerConfig(ModConfig.Type.SERVER, HomePortalConfig.SPEC);
+        ModDataComponents.register(modEventBus);
+        ModItems.register(modEventBus);
         NeoForge.EVENT_BUS.register(PlayerEventHandler.class);
         NeoForge.EVENT_BUS.register(IslandMobSpawnHandler.class);
-        NeoForge.EVENT_BUS.register(NetherFloorMobSpawnHandler.class);
-        NeoForge.EVENT_BUS.register(NetherFloorGlowstoneHandler.class);
-        NeoForge.EVENT_BUS.register(NetherFloorBedrockFloorHandler.class);
-        NeoForge.EVENT_BUS.register(NetherFloorZombificationHandler.class);
-        NeoForge.EVENT_BUS.register(NetherFloorNetherClimate.class);
     }
 }

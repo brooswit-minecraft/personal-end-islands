@@ -16,10 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * bootstrap at all. {@code IslandIds} only builds a {@link ResourceKey}
  * from a namespace/path string and a fixed {@code Registries.DIMENSION}
  * constant (never touches {@code BuiltInRegistries} or any mutable
- * registry state), same reasoning {@code NetherFloorSeamArithmeticTest}'s
- * class Javadoc gives for why {@code QuartPos} and
- * {@code NetherFloorOverworldPreset} are safely loadable with zero
- * bootstrap.
+ * registry state), which is why this loads with zero engine bootstrap.
  *
  * <p>Previously this exact contract (every island dimension id round-trips
  * back to its owning player's UUID, and only an {@code IslandIds}-minted

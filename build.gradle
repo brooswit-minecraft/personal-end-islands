@@ -32,13 +32,6 @@ runs {
 
     gameTestServer {
         systemProperty 'forge.enabledGameTestNamespaces', project.mod_id
-        // MINECRAFT-609 post-merge follow-up: opt-in gate for this slice's own
-        // expensive/wide-area diagnostic GameTests (see
-        // NetherFloorBiomeGameTests#EXPENSIVE_DIAGNOSTICS_ENABLED's Javadoc).
-        // Off by default -- pass -Ppersonalendislands.enableExpensiveDiagnostics=true
-        // on the command line to opt in for a manual/on-demand run.
-        systemProperty 'personalendislands.enableExpensiveDiagnostics',
-                (findProperty('personalendislands.enableExpensiveDiagnostics') ?: 'false').toString()
     }
 }
 
@@ -68,9 +61,9 @@ dependencies {
     // Plain JUnit 5 for src/test -- deliberately separate from the
     // GameTest fixture under src/main/.../gametest: these never boot a
     // server or GameTestServer, no modlauncher/registry bootstrap, no
-    // Minecraft runtime at all. Only for pure-arithmetic helpers that take
-    // injected values directly (see NetherFloorSeamArithmeticTest and
-    // John's comment 57458) -- never for anything needing the real engine.
+    // Minecraft runtime at all. Only for pure decision logic that takes
+    // injected values directly (see PlayerEventHandlerBedFallbackEligibilityTest
+    // and John's comment 57458) -- never for anything needing the real engine.
     testImplementation platform('org.junit:junit-bom:5.10.3')
     testImplementation 'org.junit.jupiter:junit-jupiter'
 }

@@ -1,4 +1,8 @@
 {
-  "generator.personalendislands.nether_floor_overworld": "Overworld (Nether Floor Preview)",
-  "generator.personalendislands.nether_floor_overworld.info": "Same as the default Overworld above Y=0. Below Y=0, stone and deepslate are replaced with Nether-style netherrack, blackstone and soul sand. The Nether and the End are untouched. Opt-in: only affects worlds created with this World Type, never existing saves."
+  "item.personalendislands.tomb_of_home_portal": "Tomb of Home Portal",
+  "item.personalendislands.tomb_of_home_portal.no_return": "You have no recorded trip home to return to.",
+  "item.personalendislands.scroll_of_home_portal": "Scroll of Home Portal",
+  "item.personalendislands.scroll_of_home_portal.named": "Scroll of %s's Home Portal",
+  "item.personalendislands.scroll_of_home_portal.unbound": "This scroll has no bound destination.",
+  "item.personalendislands.scroll_of_home_portal.already_there": "You are already on that island."
 }

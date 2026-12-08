@@ -7,6 +7,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.feature.EndPodiumFeature;
 import net.minecraft.world.level.levelgen.feature.configurations.FeatureConfiguration;
+import net.minecraft.world.phys.Vec3;
 
 /**
  * Deterministic, idempotent block placement for a personal island: a flat
@@ -25,6 +26,11 @@ public final class IslandGenerator {
     public static final BlockPos EXIT_FOUNTAIN_LOCATION = ORIGIN.offset(5, 1, 0);
 
     private IslandGenerator() {
+    }
+
+    /** The one spawn point used by first join, death respawn, and every Tomb/Scroll arrival onto this island. */
+    public static Vec3 spawnPos() {
+        return Vec3.atBottomCenterOf(ORIGIN.above(1));
     }
 
     public static void generate(ServerLevel islandLevel, BlockPos origin) {
