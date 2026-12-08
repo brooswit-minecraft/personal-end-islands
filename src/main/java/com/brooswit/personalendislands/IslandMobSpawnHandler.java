@@ -1,6 +1,8 @@
 package com.brooswit.personalendislands;
 
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.entity.MobCategory;
+import net.minecraft.world.level.Level;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.event.entity.living.FinalizeSpawnEvent;
 
@@ -30,12 +32,22 @@ public final class IslandMobSpawnHandler {
 
     @SubscribeEvent
     public static void onFinalizeMobSpawn(FinalizeSpawnEvent event) {
-        if (event.getEntity().getType().getCategory() != MobCategory.MONSTER) {
-            return;
-        }
-        if (!IslandIds.isIslandDimension(event.getLevel().getLevel().dimension())) {
+        if (!shouldCancelSpawn(event.getEntity().getType().getCategory(), event.getLevel().getLevel().dimension())) {
             return;
         }
         event.setSpawnCancelled(true);
+    }
+
+    /**
+     * The pure policy decision above, extracted (MINECRAFT-615) so a
+     * no-boot JUnit test can drive it directly with an injected
+     * {@link MobCategory} and dimension key instead of a real
+     * {@code FinalizeSpawnEvent}/entity/level.
+     */
+    public static boolean shouldCancelSpawn(MobCategory category, ResourceKey<Level> dimension) {
+        if (category != MobCategory.MONSTER) {
+            return false;
+        }
+        return IslandIds.isIslandDimension(dimension);
     }
 }

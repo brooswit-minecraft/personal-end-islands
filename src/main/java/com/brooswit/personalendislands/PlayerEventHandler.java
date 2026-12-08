@@ -4,6 +4,7 @@ import dev.galacticraft.dynamicdimensions.api.DynamicDimensionRegistry;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -275,14 +276,13 @@ public final class PlayerEventHandler {
         if (!(event.getEntity() instanceof ServerPlayer player)) {
             return;
         }
-        if (player.level().dimension() != Level.OVERWORLD) {
-            return;
-        }
-        if (player.getY() < 0) {
+        var dimension = player.level().dimension();
+        double feetY = player.getY();
+        if (dimension != Level.OVERWORLD || feetY < 0) {
             return;
         }
         BlockPos portalPos = findTouchingBlock(player, Blocks.NETHER_PORTAL);
-        if (portalPos == null) {
+        if (!isEligibleForIslandRedirect(dimension, feetY, portalPos != null)) {
             return;
         }
         MinecraftServer server = player.getServer();
@@ -304,6 +304,22 @@ public final class PlayerEventHandler {
             rememberLastPortal(player, portalPos);
         }
         player.setPortalCooldown();
+    }
+
+    /**
+     * The pure eligibility decision above (dimension, feet-Y floor, actual
+     * portal contact), extracted (MINECRAFT-615) so a no-boot JUnit test
+     * can drive it directly with injected values instead of a real
+     * {@code ServerPlayer}/{@code PlayerTickEvent.Pre}.
+     */
+    public static boolean isEligibleForIslandRedirect(ResourceKey<Level> dimension, double feetY, boolean touchingNetherPortal) {
+        if (dimension != Level.OVERWORLD) {
+            return false;
+        }
+        if (feetY < 0) {
+            return false;
+        }
+        return touchingNetherPortal;
     }
 
     /** Overwrites the player's remembered entry portal -- "latest beats earlier" is just this always winning. */
@@ -356,7 +372,7 @@ public final class PlayerEventHandler {
     private static DimensionTransition resolveBedOrOverworldSpawn(ServerPlayer player) {
         MinecraftServer server = player.getServer();
         ServerLevel overworld = server.getLevel(Level.OVERWORLD);
-        if (player.getRespawnDimension() == Level.OVERWORLD) {
+        if (isEligibleForBedFallback(player.getRespawnDimension())) {
             BlockPos bedPos = player.getRespawnPosition();
             if (bedPos != null) {
                 BlockState bedState = overworld.getBlockState(bedPos);
@@ -371,6 +387,16 @@ public final class PlayerEventHandler {
             }
         }
         return new DimensionTransition(overworld, player, DimensionTransition.PLAY_PORTAL_SOUND);
+    }
+
+    /**
+     * The pure eligibility decision above -- Overworld only, never a
+     * charged Nether respawn anchor -- extracted (MINECRAFT-615) so a
+     * no-boot JUnit test can drive it directly with an injected respawn
+     * dimension instead of a real {@code ServerPlayer}.
+     */
+    public static boolean isEligibleForBedFallback(ResourceKey<Level> respawnDimension) {
+        return respawnDimension == Level.OVERWORLD;
     }
 
     /**
