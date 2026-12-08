@@ -35,10 +35,12 @@ import net.neoforged.neoforge.common.util.FakePlayerFactory;
 import net.neoforged.neoforge.event.entity.EntityTravelToDimensionEvent;
 import net.neoforged.neoforge.event.entity.living.FinalizeSpawnEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerRespawnPositionEvent;
 import net.neoforged.neoforge.event.tick.PlayerTickEvent;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -462,6 +464,55 @@ public final class IslandGameTests {
         BlockPos landed = BlockPos.containing(dt.pos());
         if (landed.distManhattan(bedFoot) > 2) {
             throw new GameTestAssertException("A visit origin that became unsafe was still used instead of falling back to the bed, landed at " + landed);
+        }
+
+        helper.succeed();
+    }
+
+    /**
+     * Review finding (PR #17 comment 7522568784): a death respawn never
+     * calls {@code rememberVisitOrigin} itself, but it also never used to
+     * clear a visit origin left over from an EARLIER successful Tomb/
+     * Scroll use -- so a death-started visit could silently reuse that
+     * stale pre-death location instead of falling through to the bed/
+     * world-spawn fallback the ticket requires. {@code onRespawnPosition}
+     * now explicitly clears the visit origin on every non-end-fight death,
+     * while leaving the Tomb's own separate round-trip target untouched.
+     */
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void deathRespawnClearsVisitOriginButPreservesTombReturn(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel();
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ServerPlayer player = newFakePlayer(overworld, "IslandTestDeathClearsOrigin");
+
+        BlockPos staleOrigin = clearSafeGround(overworld, origin.offset(0, 0, 200));
+        PlayerEventHandler.rememberVisitOrigin(player, Level.OVERWORLD, vec3Center(staleOrigin));
+        PlayerEventHandler.rememberTombReturn(player, Level.OVERWORLD, vec3Center(staleOrigin));
+
+        BlockPos bedFoot = origin.offset(10, 0, 200);
+        placeBed(overworld, bedFoot, Direction.NORTH);
+        player.setRespawnPosition(Level.OVERWORLD, bedFoot, 0.0F, false, false);
+
+        DimensionTransition original = new DimensionTransition(overworld, player, DimensionTransition.PLAY_PORTAL_SOUND);
+        NeoForge.EVENT_BUS.post(new PlayerRespawnPositionEvent(player, original, false));
+
+        DimensionTransition afterDeath = PlayerEventHandler.resolveFountainExit(player);
+        BlockPos landed = BlockPos.containing(afterDeath.pos());
+        if (landed.distManhattan(staleOrigin) <= 1) {
+            throw new GameTestAssertException(
+                    "Fountain exit after a death respawn reused the stale pre-death visit origin, landed at " + landed);
+        }
+        if (landed.distManhattan(bedFoot) > 2) {
+            throw new GameTestAssertException("Fountain exit after a death respawn did not fall back to the valid bed, landed at " + landed);
+        }
+
+        Optional<DimensionTransition> tombReturn = PlayerEventHandler.resolveTombReturn(player);
+        if (tombReturn.isEmpty()) {
+            throw new GameTestAssertException("Death respawn cleared the Tomb's own round-trip target too, not just the visit origin");
+        }
+        BlockPos tombLanded = BlockPos.containing(tombReturn.get().pos());
+        if (tombLanded.distManhattan(staleOrigin) > 1) {
+            throw new GameTestAssertException("Death respawn changed the Tomb's own round-trip target, landed at " + tombLanded);
         }
 
         helper.succeed();

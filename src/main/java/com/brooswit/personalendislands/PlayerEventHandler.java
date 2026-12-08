@@ -178,11 +178,20 @@ public final class PlayerEventHandler {
         DimensionTransition original = event.getDimensionTransition();
         Vec3 pos = IslandGenerator.spawnPos();
         event.setDimensionTransition(new DimensionTransition(island, pos, Vec3.ZERO, 0.0F, 0.0F, original.postDimensionTransition()));
-        // Deliberately NOT touching copyOriginalSpawnPosition, and deliberately
-        // NOT recording a visit origin here: a death is never "where this
-        // visit began" in any meaningful sense (see the class doc), so the
-        // fountain must fall straight through to the bed/world-spawn
-        // fallback for a player whose current visit started this way.
+        // Deliberately NOT touching copyOriginalSpawnPosition. A death is
+        // never "where this visit began" in any meaningful sense (see the
+        // class doc), so the fountain must fall straight through to the
+        // bed/world-spawn fallback for a player whose current visit
+        // started this way -- clearing the visit origin here is not just
+        // "don't set a new one": a death respawn never calls
+        // rememberVisitOrigin itself, but an EARLIER successful Tomb/Scroll
+        // use could have already left one persisted from a PRIOR visit,
+        // and that stale value would otherwise still be sitting there for
+        // resolveFountainExit to find and reuse (review finding, PR #17
+        // comment 7522568784). The Tomb's own separate round-trip target
+        // is deliberately left untouched -- only the fountain's per-visit
+        // origin is a death boundary.
+        clearVisitOrigin(player);
     }
 
     @SubscribeEvent
@@ -272,6 +281,26 @@ public final class PlayerEventHandler {
     public static void rememberVisitOrigin(ServerPlayer player, ResourceKey<Level> dimension, Vec3 pos) {
         CompoundTag data = modData(player);
         putLocation(data, TAG_VISIT_ORIGIN_DIM, TAG_VISIT_ORIGIN_X, TAG_VISIT_ORIGIN_Y, TAG_VISIT_ORIGIN_Z, dimension, pos);
+        saveModData(player, data);
+    }
+
+    /**
+     * Called only from {@link #onRespawnPosition} (a death boundary): a
+     * death never calls {@link #rememberVisitOrigin} itself, but without
+     * this, a visit origin recorded by an EARLIER successful Tomb/Scroll
+     * use would still be sitting in persisted NBT from before the death
+     * and get reused by {@link #resolveFountainExit} as if it were still
+     * current -- exactly the stale-origin case the fountain's fallback
+     * policy is supposed to prevent. The Tomb's own round-trip target
+     * ({@link #rememberTombReturn}) is a completely separate store and is
+     * deliberately left untouched here.
+     */
+    private static void clearVisitOrigin(ServerPlayer player) {
+        CompoundTag data = modData(player);
+        data.remove(TAG_VISIT_ORIGIN_DIM);
+        data.remove(TAG_VISIT_ORIGIN_X);
+        data.remove(TAG_VISIT_ORIGIN_Y);
+        data.remove(TAG_VISIT_ORIGIN_Z);
         saveModData(player, data);
     }
 
