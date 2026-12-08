@@ -2,6 +2,7 @@ package com.brooswit.personalendislands;
 
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.core.component.DataComponentType;
+import net.minecraft.core.registries.Registries;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredRegister;
@@ -11,7 +12,7 @@ import java.util.UUID;
 public final class ModDataComponents {
 
     private static final DeferredRegister.DataComponents DATA_COMPONENT_TYPES =
-            DeferredRegister.createDataComponents(PersonalEndIslandsMod.MODID);
+            DeferredRegister.createDataComponents(Registries.DATA_COMPONENT_TYPE, PersonalEndIslandsMod.MODID);
 
     /**
      * The crafter's UUID, bound server-side at craft time (see
