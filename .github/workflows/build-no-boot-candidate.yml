@@ -89,15 +89,40 @@ jobs:
       - name: Build personalendislands (compile + no-boot JUnit)
         run: ./gradlew build --no-daemon -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
 
-      - name: Compute jar checksum
+      # Story 598 comment 57664: the original `sha256sum *.jar | tee ...`
+      # has no `pipefail`, so a missing jar (`sha256sum: '*.jar': No such
+      # file or directory`) still exits 0 -- `tee` is the last command in
+      # the pipe and it succeeds, writing an empty manifest, which would
+      # have made this step report success with nothing to publish.
+      # Proven locally (no hosted run needed): with a missing jar this now
+      # exits 1 with a clear message; with the jar present it still
+      # succeeds and additionally self-verifies via `sha256sum -c`; a
+      # corrupted/malformed manifest is independently caught by that same
+      # self-verification.
+      - name: Compute and verify jar checksum
         run: |
+          set -euo pipefail
           cd build/libs
-          sha256sum *.jar | tee personalendislands.jar.sha256
+          JAR_COUNT=$(ls -1 *.jar 2>/dev/null | wc -l || true)
+          if [ "$JAR_COUNT" -eq 0 ]; then
+            echo "No jar found in build/libs -- refusing to publish."
+            exit 1
+          fi
+          sha256sum *.jar > personalendislands.jar.sha256
+          if [ ! -s personalendislands.jar.sha256 ]; then
+            echo "Checksum manifest is empty -- refusing to publish."
+            exit 1
+          fi
+          sha256sum -c personalendislands.jar.sha256
 
+      # `if-no-files-found: error` (default is `warn`, which still
+      # succeeds the step) -- an absent jar path must fail this step too,
+      # not just quietly skip the upload.
       - name: Upload jar artifact
         uses: actions/upload-artifact@v4
         with:
           name: personalendislands-jar
+          if-no-files-found: error
           path: |
             build/libs/*.jar
             build/libs/*.sha256

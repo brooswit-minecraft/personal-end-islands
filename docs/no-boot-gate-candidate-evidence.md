@@ -52,6 +52,44 @@ changed `src/main/resources/data/personalendislands/worldgen/world_preset/nether
   since `DynamicDimensions`' version-metadata capture step produces a
   fresh coordinate each run per `build.yml`'s own documented behavior).
 
+## Checksum-step robustness fix (Story 598 comment 57664)
+
+The original `sha256sum *.jar | tee personalendislands.jar.sha256` has no
+`pipefail`: with a missing jar, `sha256sum` itself fails
+(`'*.jar': No such file or directory`), but `tee` -- the last command in
+the pipe -- still succeeds (writing an empty file), so the step's own
+exit code is 0. That would have let a build that silently produced no
+jar still report this step as green with an empty manifest.
+
+Proven locally with plain shell, no Minecraft or hosted run:
+```
+$ cd build/libs   # empty, no jar
+$ sha256sum *.jar | tee personalendislands.jar.sha256
+sha256sum: '*.jar': No such file or directory
+$ echo "exit code: $?"
+exit code: 0        # <- the bug: this should not be 0
+```
+Fixed step (`set -euo pipefail`, direct redirection instead of `tee`,
+explicit empty-jar-directory check, and a `sha256sum -c` self-verification
+of the manifest it just wrote):
+- Missing jar: exits 1 with "No jar found in build/libs -- refusing to
+  publish."
+- Jar present: succeeds, writes a valid manifest, `sha256sum -c` reports
+  `fake.jar: OK`.
+- Corrupted/malformed manifest (bonus check of the same self-verification
+  path): `sha256sum -c` itself fails with "no properly formatted checksum
+  lines found."
+
+Also added `if-no-files-found: error` to the artifact-upload step (the
+default is `warn`, which still succeeds) so an absent jar/checksum path
+fails that step too, not just a quiet skip.
+
+Per comment 57664: this fix only hardens the **candidate's own** checksum
+step for when/if a cutover actually happens -- it does not touch `main`'s
+trigger or required-check identity, and merging branch-scoped PR #15
+alone would not, by itself, replace `main`'s gate (that needs a separate,
+explicit trigger/identity change this PR does not make).
+
 ## Coverage disposition for the five named production behaviors (comment 57656)
 
 All five are existing `@GameTest` methods in `IslandGameTests.java` that
