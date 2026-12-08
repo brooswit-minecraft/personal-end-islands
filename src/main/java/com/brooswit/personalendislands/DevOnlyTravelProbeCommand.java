@@ -4,12 +4,16 @@ import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.context.CommandContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.portal.DimensionTransition;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -64,6 +68,14 @@ public final class DevOnlyTravelProbeCommand {
      */
     private static EntityTravelToDimensionEvent lastCapturedEvent;
 
+    /**
+     * The entity's own dimension at the moment the event fired, captured
+     * alongside it -- John's comment 57652: evidence must confirm the
+     * source was actually the player's own island clear of an End Portal,
+     * not just that the destination happened to be the real End.
+     */
+    private static ResourceKey<Level> capturedSourceDimension;
+
     private DevOnlyTravelProbeCommand() {
     }
 
@@ -85,6 +97,26 @@ public final class DevOnlyTravelProbeCommand {
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void captureTravelEvent(EntityTravelToDimensionEvent event) {
         lastCapturedEvent = event;
+        capturedSourceDimension = event.getEntity().level().dimension();
+    }
+
+    /**
+     * Same bounding-box-overlap scan {@code PlayerEventHandler} itself uses
+     * to detect the fountain's End Portal block (see its {@code
+     * isTouchingBlock}/{@code checkInsideBlocks} doc) -- duplicated here
+     * rather than exposed from that class, since this file is dev-only and
+     * never merged.
+     */
+    private static boolean isTouchingEndPortal(ServerPlayer player) {
+        AABB aabb = player.getBoundingBox();
+        BlockPos min = BlockPos.containing(aabb.minX + 1.0E-7, aabb.minY + 1.0E-7, aabb.minZ + 1.0E-7);
+        BlockPos max = BlockPos.containing(aabb.maxX - 1.0E-7, aabb.maxY - 1.0E-7, aabb.maxZ - 1.0E-7);
+        for (BlockPos pos : BlockPos.betweenClosed(min, max)) {
+            if (player.level().getBlockState(pos).is(Blocks.END_PORTAL)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void onRegisterCommands(RegisterCommandsEvent event) {
@@ -99,6 +131,30 @@ public final class DevOnlyTravelProbeCommand {
         if (!(source.getEntity() instanceof ServerPlayer player)) {
             source.sendFailure(Component.literal(
                     "pei_devprobe_end_transfer must be run by a real connected player, not the console."));
+            return 0;
+        }
+
+        ResourceKey<Level> sourceDimension = player.level().dimension();
+        if (!IslandIds.isIslandDimension(sourceDimension)) {
+            source.sendFailure(Component.literal(
+                    "[pei_devprobe] Refusing to run: you are not on any island dimension (currently "
+                            + sourceDimension.location() + "). This probe must be run from the player's own "
+                            + "island -- that's the production precondition for the fountain handler's "
+                            + "cancellation logic to apply at all, so running it elsewhere would trivially "
+                            + "report uncanceled without actually testing anything."));
+            return 0;
+        }
+        if (!IslandIds.ownerOf(sourceDimension).equals(player.getUUID())) {
+            source.sendFailure(Component.literal(
+                    "[pei_devprobe] Refusing to run: you are on an island, but not your OWN island. "
+                            + "Run this as the island's owner."));
+            return 0;
+        }
+        if (isTouchingEndPortal(player)) {
+            source.sendFailure(Component.literal(
+                    "[pei_devprobe] Refusing to run: you are standing on/touching an END_PORTAL block right now. "
+                            + "Move away from the fountain's portal block first -- this probe is for the "
+                            + "UNRELATED-transfer case, which must be tested clear of any portal block."));
             return 0;
         }
 
@@ -121,8 +177,10 @@ public final class DevOnlyTravelProbeCommand {
                 "[pei_devprobe] Calling the real changeDimension hook now (this performs an actual transfer if uncancelled)..."), false);
 
         lastCapturedEvent = null;
+        capturedSourceDimension = null;
         Entity result = player.changeDimension(probe);
         EntityTravelToDimensionEvent captured = lastCapturedEvent;
+        ResourceKey<Level> recordedSource = capturedSourceDimension;
 
         if (captured == null) {
             source.sendFailure(Component.literal(
@@ -134,9 +192,13 @@ public final class DevOnlyTravelProbeCommand {
 
         boolean canceled = captured.isCanceled();
         var eventDimension = captured.getDimension();
+        boolean sourceMatchesIsland = sourceDimension.equals(recordedSource);
         source.sendSuccess(() -> Component.literal(
                 "[pei_devprobe] Real EntityTravelToDimensionEvent captured: isCanceled()="
-                        + canceled + ", event target dimension=" + eventDimension.location()), false);
+                        + canceled + ", event target dimension=" + eventDimension.location()
+                        + ", recorded source dimension=" + (recordedSource == null ? "null" : recordedSource.location())
+                        + (sourceMatchesIsland ? " (matches your own island, as required)"
+                                : " (DOES NOT MATCH your own island at precondition-check time -- investigate)")), false);
 
         if (canceled) {
             source.sendSuccess(() -> Component.literal(
