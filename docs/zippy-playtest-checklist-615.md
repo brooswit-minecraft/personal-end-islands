@@ -92,21 +92,24 @@ anchor, which would itself change the thing being measured.
 7. In the vanilla Nether, place and charge a respawn anchor to a known
    charge level, and use it (right-click while it has charge) so it
    becomes your saved respawn point. Record the exact charge level via
-   non-destructive observation (e.g. F3 debug readout of the block entity
-   state, or the anchor's visual crystal-glow tier) and record your saved
-   respawn dimension/position the same non-destructive way (e.g. the
-   death screen's "you will respawn near..." text, without actually
-   dying).
+   non-destructive observation (the anchor's visual crystal-glow tier,
+   or the block entity's `Charges` value from the F3 debug screen /
+   `/data get block <x> <y> <z> Charges`). Record your saved respawn
+   point the same read-only way, as an operator, with
+   `/data get entity @s SpawnDimension` and
+   `/data get entity @s SpawnX SpawnY SpawnZ` -- these read the player's
+   own saved-respawn NBT fields directly and never modify them.
 8. Ensure you have no valid Overworld bed and no lit Overworld portal
    remembered (clear both, per section 5c of the MINECRAFT-614
    checklist).
 9. Cross the island's fountain portal. Confirm you land at Overworld
    world spawn -- NOT the Nether, and not at the anchor.
-10. Re-observe the anchor's charge level and your saved respawn point the
-    same non-destructive way as step 7, without breaking, replacing, or
-    otherwise interacting with the anchor. Confirm both are UNCHANGED
-    from step 7 -- the fallback lookup never read or consumed the real
-    anchor data.
+10. Re-run the exact same read-only commands from step 7
+    (`/data get block <x> <y> <z> Charges` and
+    `/data get entity @s SpawnDimension`/`SpawnX`/`SpawnY`/`SpawnZ`),
+    without breaking, replacing, or otherwise interacting with the
+    anchor. Confirm every value is UNCHANGED from step 7 -- the fallback
+    lookup never read or consumed the real anchor data.
 
 ## Reporting
 
