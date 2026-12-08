@@ -137,14 +137,15 @@ jobs:
       # captures the real exit code of the inner `timeout`-wrapped gradle
       # invocation so the next step can check it against the one real,
       # confirmed-expected value for "runGameTestServer completed with
-      # exactly the 5 documented known failures" -- NOT 124 specifically
+      # exactly the 4 documented known failures" (MINECRAFT-616: dropped
+      # from 5 to 4 -- see the next step's own comment) -- NOT 124 specifically
       # (that was only ever the one bad value we'd previously observed from
       # a timeout kill), but an explicit allowlist of the single good value.
       #
       # That expected value is `1`, confirmed from a real passing CI run
       # (run 47596214703, head bb688599): Gradle's own CLI always exits `1`
       # on "BUILD FAILED" regardless of how many tests failed -- NOT the
-      # failure count (5) as originally guessed. The next step now hard-
+      # failure count (4, MINECRAFT-616; was 5) as originally guessed. The next step now hard-
       # fails on ANY other exit code (124/timeout-kill, 0/unexpected full
       # pass, 137/143 signal kills, JVM crash codes, etc.), not just 124,
       # and additionally still requires the real "All dimensions are saved"
@@ -180,7 +181,7 @@ jobs:
           # confirmed (run 47596214703, head bb688599) as Gradle's own
           # "BUILD FAILED" exit code when runGameTestServer completes with
           # required test failures -- the same `1` regardless of how many
-          # tests failed (NOT the failure count, 5, which was never a real
+          # tests failed (NOT the failure count, 4, which was never a real
           # Gradle exit-code convention; it's the known-failure-name/
           # signature check below that actually proves the count and
           # identity of the failures). Anything else -- 124 (the inner
@@ -211,15 +212,20 @@ jobs:
           # Comment 57391: the OUTER gradle exit code (checked above) is
           # necessary but not sufficient on its own -- Gradle itself exits
           # `1` for MANY distinct failure reasons, including both the
-          # expected "5 known GameTest failures" case AND various abnormal
-          # child-process crashes/kills, so checking only the outer exit
-          # code can't actually distinguish a legitimate 5-failure run from
-          # some other bad run that also happens to make Gradle exit `1`.
+          # expected "4 known GameTest failures" case (MINECRAFT-616: dropped
+          # from 5 to 4 -- the private-island Nether portal redirect, and its
+          # one dedicated known-failure GameTest netherportalinoverworldtargetsownisland,
+          # are both removed) AND various abnormal child-process crashes/
+          # kills, so checking only the outer exit code can't actually
+          # distinguish a legitimate 4-failure run from some other bad run
+          # that also happens to make Gradle exit `1`.
           # The real, distinguishing signal is the INNER forked test JVM's
           # own exit value, which Gradle logs verbatim (confirmed from a
           # real hosted job, 145913676707) as:
           #   > Process 'command '.../bin/java'' finished with non-zero exit value 5
-          # Require that exact line, with exit value exactly `5` (the
+          # (that example predates MINECRAFT-616's count drop; the value
+          # itself is the inner JVM's real exit code either way). Require
+          # that exact line, with exit value exactly `4` (the current
           # documented known-failure count) -- not just any non-zero value,
           # and not merely absent. See scripts/ci/test-gametest-guard.sh
           # for a unit test of this exact extraction logic, including
@@ -231,8 +237,8 @@ jobs:
             exit 1
           fi
           CHILD_EXIT_VALUE=$(echo "$CHILD_EXIT_LINE" | sed -E 's/.*exit value ([0-9]+).*/\1/')
-          if [ "$CHILD_EXIT_VALUE" != "5" ]; then
-            echo "Inner GameTest JVM exited with value '$CHILD_EXIT_VALUE', not the expected '5' (exactly 5 known failures)."
+          if [ "$CHILD_EXIT_VALUE" != "4" ]; then
+            echo "Inner GameTest JVM exited with value '$CHILD_EXIT_VALUE', not the expected '4' (exactly 4 known failures)."
             echo "Line: $CHILD_EXIT_LINE"
             exit 1
           fi
@@ -240,7 +246,6 @@ jobs:
           EXPECTED=$(printf '%s\n' \
             fountainentryredirectsbutunrelatedtransferdoesnot \
             markersurvivesunloadandreload \
-            netherportalinoverworldtargetsownisland \
             twoplayersgetseparateislands \
             visitorisadventureonforeignislandandsurvivalonleaving \
             | sort)
@@ -279,7 +284,7 @@ jobs:
 
           echo "Failed-test set matches the known FakePlayer limitation exactly, each with the exact known null-channel signature -- no new or unexpected failures:"
           echo "$ACTUAL"
-          echo "Shutdown completed cleanly (All dimensions are saved), outer gradle_exit=$GRADLE_EXIT (expected 1), and the inner GameTest JVM itself exited with value $CHILD_EXIT_VALUE (expected 5)."
+          echo "Shutdown completed cleanly (All dimensions are saved), outer gradle_exit=$GRADLE_EXIT (expected 1), and the inner GameTest JVM itself exited with value $CHILD_EXIT_VALUE (expected 4)."
 
       - name: Compute jar checksum
         run: |

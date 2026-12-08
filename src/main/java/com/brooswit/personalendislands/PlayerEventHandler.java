@@ -3,11 +3,14 @@ package com.brooswit.personalendislands;
 import dev.galacticraft.dynamicdimensions.api.DynamicDimensionRegistry;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.entity.EntityType;
@@ -43,25 +46,45 @@ import java.util.UUID;
  * cloned DimensionType instance; reusing the literal vanilla End object for
  * a second island would silently corrupt the first island's reverse lookup.
  *
- * <p>All per-player state here (first-join flag, forced-Adventure marker)
- * lives in the player's own persistent NBT data, not a static in-memory map
- * -- a map is wiped by a server restart (or just not consulted again if the
- * player reconnects into a different session) while the player's actual
- * saved game mode survives, which would otherwise strand a visitor in
- * Adventure forever once the in-memory marker is gone. It's nested under
+ * <p>All per-player state here (first-join flag, forced-Adventure marker,
+ * visit-origin and Tomb return-trip locations) lives in the player's own
+ * persistent NBT data, not a static in-memory map -- a map is wiped by a
+ * server restart (or just not consulted again if the player reconnects
+ * into a different session) while the player's actual saved game mode
+ * survives, which would otherwise strand a visitor in Adventure forever
+ * once the in-memory marker is gone. It's nested under
  * {@link Player#PERSISTED_NBT_TAG} specifically: {@code ServerPlayer#restoreFrom}
  * (called on every death respawn) only copies that one subtree from the old
  * player entity to the new one, not the rest of persistentData -- storing
  * this mod's data at the top level would silently lose it on every death.
+ *
+ * <p>MINECRAFT-616: the private-island Nether portal redirect and the
+ * fountain's "last used lit Nether portal" return target are both removed
+ * (Nether routing for personal islands is gone entirely; no Eye of Ender
+ * teleport is added either). The island exit fountain now returns a player
+ * to wherever their current visit to that island began -- see
+ * {@link #rememberVisitOrigin} and {@link #resolveFountainExit} -- recorded
+ * by {@link TombOfHomePortalItem}/{@link ScrollOfHomePortalItem} right
+ * before they teleport a player onto an island, deliberately NOT recorded
+ * on first join or death (those fall straight through to the bed/world-spawn
+ * fallback, never a stale visit). The Tomb's own round-trip "take me back to
+ * where I was" target ({@link #rememberTombReturn}/{@link #resolveTombReturn})
+ * is tracked completely separately from the visit origin, even though a
+ * homeward Tomb use sets both from the same event.
  */
 public final class PlayerEventHandler {
 
     private static final String TAG_KEY = PersonalEndIslandsMod.MODID;
     private static final String TAG_INITIALIZED = "initializedIsland";
     private static final String TAG_FORCED_ADVENTURE = "forcedAdventure";
-    private static final String TAG_LAST_PORTAL_X = "lastPortalX";
-    private static final String TAG_LAST_PORTAL_Y = "lastPortalY";
-    private static final String TAG_LAST_PORTAL_Z = "lastPortalZ";
+    private static final String TAG_VISIT_ORIGIN_DIM = "visitOriginDim";
+    private static final String TAG_VISIT_ORIGIN_X = "visitOriginX";
+    private static final String TAG_VISIT_ORIGIN_Y = "visitOriginY";
+    private static final String TAG_VISIT_ORIGIN_Z = "visitOriginZ";
+    private static final String TAG_TOMB_RETURN_DIM = "tombReturnDim";
+    private static final String TAG_TOMB_RETURN_X = "tombReturnX";
+    private static final String TAG_TOMB_RETURN_Y = "tombReturnY";
+    private static final String TAG_TOMB_RETURN_Z = "tombReturnZ";
 
     private PlayerEventHandler() {
     }
@@ -84,10 +107,13 @@ public final class PlayerEventHandler {
         // this (it would yank an established player back to their island).
         if (island != null && !data.getBoolean(TAG_INITIALIZED)) {
             IslandGenerator.generate(island, IslandGenerator.ORIGIN);
-            Vec3 pos = Vec3.atBottomCenterOf(IslandGenerator.ORIGIN.above(1));
+            Vec3 pos = IslandGenerator.spawnPos();
             boolean teleported = player.teleportTo(island, pos.x, pos.y, pos.z, Set.of(), player.getYRot(), player.getXRot());
             if (teleported) {
                 data.putBoolean(TAG_INITIALIZED, true);
+                if (HomePortalConfig.START_WITH_TOMB.get()) {
+                    player.getInventory().add(new ItemStack(ModItems.TOMB_OF_HOME_PORTAL.get()));
+                }
             }
         }
 
@@ -102,7 +128,7 @@ public final class PlayerEventHandler {
     }
 
     /** Loads (or creates, if this is genuinely new) the dimension without touching its terrain. */
-    private static ServerLevel ensureIslandLoaded(MinecraftServer server, UUID playerId) {
+    public static ServerLevel ensureIslandLoaded(MinecraftServer server, UUID playerId) {
         var key = IslandIds.dimensionKey(playerId);
         ServerLevel existing = server.getLevel(key);
         if (existing != null) {
@@ -150,15 +176,22 @@ public final class PlayerEventHandler {
             return;
         }
         DimensionTransition original = event.getDimensionTransition();
-        Vec3 pos = Vec3.atBottomCenterOf(IslandGenerator.ORIGIN.above(1));
+        Vec3 pos = IslandGenerator.spawnPos();
         event.setDimensionTransition(new DimensionTransition(island, pos, Vec3.ZERO, 0.0F, 0.0F, original.postDimensionTransition()));
-        // Deliberately NOT touching copyOriginalSpawnPosition: it governs
-        // whether the player's own stored bed/anchor data is carried forward
-        // to the respawned player entity, not where THIS death sends them
-        // (that's the dimensionTransition override above). Leaving it at its
-        // default preserves the bed, which the return portal needs to route
-        // the player back to on exit; forcing it false (as before) silently
-        // discarded that bed data on every death.
+        // Deliberately NOT touching copyOriginalSpawnPosition. A death is
+        // never "where this visit began" in any meaningful sense (see the
+        // class doc), so the fountain must fall straight through to the
+        // bed/world-spawn fallback for a player whose current visit
+        // started this way -- clearing the visit origin here is not just
+        // "don't set a new one": a death respawn never calls
+        // rememberVisitOrigin itself, but an EARLIER successful Tomb/Scroll
+        // use could have already left one persisted from a PRIOR visit,
+        // and that stale value would otherwise still be sitting there for
+        // resolveFountainExit to find and reuse (review finding, PR #17
+        // comment 7522568784). The Tomb's own separate round-trip target
+        // is deliberately left untouched -- only the fountain's per-visit
+        // origin is a death boundary.
+        clearVisitOrigin(player);
     }
 
     @SubscribeEvent
@@ -236,125 +269,122 @@ public final class PlayerEventHandler {
     }
 
     /**
-     * A vanilla Nether portal built anywhere in the Overworld sends a player
-     * to their own island instead of the real Nether.
-     *
-     * <p>Deliberately NOT implemented as an {@code EntityTravelToDimensionEvent}
-     * listener (that was the first draft, caught in source review): that
-     * event only fires from inside {@code ServerPlayer#changeDimension},
-     * which {@code Entity#handlePortal()} only calls <em>after</em> already
-     * calling {@code NetherPortalBlock#getPortalDestination} -- which itself
-     * already creates a real, unlinked exit portal rectangle in the actual
-     * Nether as a side effect of computing the destination, before any
-     * event fires at all. Cancelling the event afterward stops the player
-     * from arriving there, but not that orphaned structure from existing.
-     * The same event is also too coarse a signal: it fires for ANY
-     * Nether-bound travel (a command, another mod), not specifically for
-     * touching a portal block, so keying off it risks redirecting a player
-     * who merely happens to be standing near/on a portal block for an
-     * unrelated reason.
-     *
-     * <p>Instead this runs every tick, in {@code Pre} (before the player's
-     * own tick -- and so before vanilla's {@code handlePortal()} -- runs for
-     * that same tick), and redirects as soon as the player is actually
-     * touching a {@code NETHER_PORTAL} block while in the Overworld. This
-     * beats vanilla's own portal-dwell timer unconditionally, including the
-     * 1-tick Creative delay ({@code RULE_PLAYERS_NETHER_PORTAL_CREATIVE_DELAY}),
-     * so {@code getPortalDestination} (and its Nether-side structure
-     * creation) never runs for this entity at all. Scoped to the Overworld
-     * as the source specifically -- a Nether portal already built on an
-     * island, or in the real End, is untouched; this only adds a new entry
-     * route from the Overworld.
-     *
-     * <p>Only applies at the player's feet Y=0 or above; below that, the
-     * portal is left on its normal vanilla Nether route entirely untouched
-     * -- not recorded as the fountain's return portal either, since that
-     * only ever happens when the island redirect itself happens.
+     * Overwrites the player's remembered visit-origin location -- "latest
+     * beats earlier" is just this always winning, mirroring the old
+     * last-portal bookkeeping it replaces. Called only right before a
+     * successful island-entering teleport ({@link TombOfHomePortalItem},
+     * {@link ScrollOfHomePortalItem}), never on first join or death (see
+     * the class doc), so a fountain exit with no recorded origin at all
+     * means exactly that: this visit didn't begin from anywhere the
+     * fountain can send the player back to.
      */
-    @SubscribeEvent
-    public static void onPlayerTickPre(PlayerTickEvent.Pre event) {
-        if (!(event.getEntity() instanceof ServerPlayer player)) {
-            return;
-        }
-        var dimension = player.level().dimension();
-        double feetY = player.getY();
-        if (dimension != Level.OVERWORLD || feetY < 0) {
-            return;
-        }
-        BlockPos portalPos = findTouchingBlock(player, Blocks.NETHER_PORTAL);
-        if (!isEligibleForIslandRedirect(dimension, feetY, portalPos != null)) {
-            return;
-        }
-        MinecraftServer server = player.getServer();
-        if (server == null) {
-            return;
-        }
-        ServerLevel island = ensureIslandLoaded(server, player.getUUID());
-        if (island == null) {
-            return;
-        }
-        Vec3 pos = Vec3.atBottomCenterOf(IslandGenerator.ORIGIN.above(1));
-        DimensionTransition dt = new DimensionTransition(island, pos, Vec3.ZERO, player.getYRot(), player.getXRot(), DimensionTransition.PLAY_PORTAL_SOUND);
-        // Remember exactly which portal got them here, but only once travel
-        // actually succeeds (changeDimension returns the entity on success,
-        // null on failure/cancellation) -- this is the fountain's return
-        // target (see resolveFountainExit), and overwriting unconditionally
-        // on every successful use is what gives "latest beats earlier".
-        if (player.changeDimension(dt) != null) {
-            rememberLastPortal(player, portalPos);
-        }
-        player.setPortalCooldown();
-    }
-
-    /**
-     * The pure eligibility decision above (dimension, feet-Y floor, actual
-     * portal contact), extracted (MINECRAFT-615) so a no-boot JUnit test
-     * can drive it directly with injected values instead of a real
-     * {@code ServerPlayer}/{@code PlayerTickEvent.Pre}.
-     */
-    public static boolean isEligibleForIslandRedirect(ResourceKey<Level> dimension, double feetY, boolean touchingNetherPortal) {
-        if (dimension != Level.OVERWORLD) {
-            return false;
-        }
-        if (feetY < 0) {
-            return false;
-        }
-        return touchingNetherPortal;
-    }
-
-    /** Overwrites the player's remembered entry portal -- "latest beats earlier" is just this always winning. */
-    public static void rememberLastPortal(ServerPlayer player, BlockPos portalPos) {
+    public static void rememberVisitOrigin(ServerPlayer player, ResourceKey<Level> dimension, Vec3 pos) {
         CompoundTag data = modData(player);
-        data.putInt(TAG_LAST_PORTAL_X, portalPos.getX());
-        data.putInt(TAG_LAST_PORTAL_Y, portalPos.getY());
-        data.putInt(TAG_LAST_PORTAL_Z, portalPos.getZ());
+        putLocation(data, TAG_VISIT_ORIGIN_DIM, TAG_VISIT_ORIGIN_X, TAG_VISIT_ORIGIN_Y, TAG_VISIT_ORIGIN_Z, dimension, pos);
         saveModData(player, data);
     }
 
     /**
-     * Where the island's exit fountain should send a player: their most
-     * recently used Overworld Nether portal, if that exact portal is still
-     * lit (not extinguished/broken/missing) and has a safe spot to arrive
-     * just outside it; otherwise a bed-then-world-spawn fallback restricted
-     * to the Overworld (see {@link #resolveBedOrOverworldSpawn}).
+     * Called only from {@link #onRespawnPosition} (a death boundary): a
+     * death never calls {@link #rememberVisitOrigin} itself, but without
+     * this, a visit origin recorded by an EARLIER successful Tomb/Scroll
+     * use would still be sitting in persisted NBT from before the death
+     * and get reused by {@link #resolveFountainExit} as if it were still
+     * current -- exactly the stale-origin case the fountain's fallback
+     * policy is supposed to prevent. The Tomb's own round-trip target
+     * ({@link #rememberTombReturn}) is a completely separate store and is
+     * deliberately left untouched here.
+     */
+    private static void clearVisitOrigin(ServerPlayer player) {
+        CompoundTag data = modData(player);
+        data.remove(TAG_VISIT_ORIGIN_DIM);
+        data.remove(TAG_VISIT_ORIGIN_X);
+        data.remove(TAG_VISIT_ORIGIN_Y);
+        data.remove(TAG_VISIT_ORIGIN_Z);
+        saveModData(player, data);
+    }
+
+    /**
+     * Separate storage from {@link #rememberVisitOrigin}: this is the
+     * Tomb of Home Portal's own "take me back where I was" target, read
+     * only by {@link #resolveTombReturn} when the Tomb is used again from
+     * inside the player's own island -- never consulted by the fountain.
+     */
+    public static void rememberTombReturn(ServerPlayer player, ResourceKey<Level> dimension, Vec3 pos) {
+        CompoundTag data = modData(player);
+        putLocation(data, TAG_TOMB_RETURN_DIM, TAG_TOMB_RETURN_X, TAG_TOMB_RETURN_Y, TAG_TOMB_RETURN_Z, dimension, pos);
+        saveModData(player, data);
+    }
+
+    private static void putLocation(CompoundTag data, String dimKey, String xKey, String yKey, String zKey,
+                                      ResourceKey<Level> dimension, Vec3 pos) {
+        data.putString(dimKey, dimension.location().toString());
+        data.putInt(xKey, BlockPos.containing(pos).getX());
+        data.putInt(yKey, BlockPos.containing(pos).getY());
+        data.putInt(zKey, BlockPos.containing(pos).getZ());
+    }
+
+    /**
+     * Where the island's exit fountain should send a player: wherever
+     * their current visit to this island began (see
+     * {@link #rememberVisitOrigin}), if that location still has a safe
+     * place to stand; otherwise a bed-then-world-spawn fallback restricted
+     * to the Overworld (see {@link #resolveBedOrOverworldSpawn}). A
+     * missing OR now-unsafe origin both fall straight through to that
+     * fallback -- never a stale death/Nether-portal/anchor location,
+     * since none of those are ever written to the visit-origin tag.
      */
     public static DimensionTransition resolveFountainExit(ServerPlayer player) {
         MinecraftServer server = player.getServer();
-        CompoundTag data = server == null ? null : modData(player);
-        if (data != null && data.contains(TAG_LAST_PORTAL_X)) {
-            ServerLevel overworld = server.getLevel(Level.OVERWORLD);
-            if (overworld != null) {
-                BlockPos portalPos = new BlockPos(
-                        data.getInt(TAG_LAST_PORTAL_X), data.getInt(TAG_LAST_PORTAL_Y), data.getInt(TAG_LAST_PORTAL_Z));
-                if (overworld.getBlockState(portalPos).is(Blocks.NETHER_PORTAL)) {
-                    Vec3 exit = findSafeGroundOutsidePortal(overworld, portalPos);
-                    if (exit != null) {
-                        return new DimensionTransition(overworld, exit, Vec3.ZERO, player.getYRot(), player.getXRot(), DimensionTransition.PLAY_PORTAL_SOUND);
-                    }
-                }
+        if (server != null) {
+            CompoundTag data = modData(player);
+            Optional<BlockPos> safeOrigin = resolveSafeRememberedLocation(
+                    server, data, TAG_VISIT_ORIGIN_DIM, TAG_VISIT_ORIGIN_X, TAG_VISIT_ORIGIN_Y, TAG_VISIT_ORIGIN_Z);
+            if (safeOrigin.isPresent()) {
+                ServerLevel originLevel = server.getLevel(levelKey(data.getString(TAG_VISIT_ORIGIN_DIM)));
+                return new DimensionTransition(
+                        originLevel, Vec3.atBottomCenterOf(safeOrigin.get()), Vec3.ZERO,
+                        player.getYRot(), player.getXRot(), DimensionTransition.PLAY_PORTAL_SOUND);
             }
         }
         return resolveBedOrOverworldSpawn(player);
+    }
+
+    /**
+     * The Tomb of Home Portal's own round-trip target: empty when nothing
+     * has been recorded yet, the recorded dimension isn't loaded, or the
+     * recorded spot is no longer safe to stand on -- in every one of those
+     * cases the Tomb simply has no return trip to offer, it never falls
+     * back to the fountain's bed/spawn fallback (that fallback is the
+     * fountain's own policy, not the Tomb's).
+     */
+    public static Optional<DimensionTransition> resolveTombReturn(ServerPlayer player) {
+        MinecraftServer server = player.getServer();
+        if (server == null) {
+            return Optional.empty();
+        }
+        CompoundTag data = modData(player);
+        return resolveSafeRememberedLocation(server, data, TAG_TOMB_RETURN_DIM, TAG_TOMB_RETURN_X, TAG_TOMB_RETURN_Y, TAG_TOMB_RETURN_Z)
+                .map(pos -> new DimensionTransition(
+                        server.getLevel(levelKey(data.getString(TAG_TOMB_RETURN_DIM))), Vec3.atBottomCenterOf(pos), Vec3.ZERO,
+                        player.getYRot(), player.getXRot(), DimensionTransition.PLAY_PORTAL_SOUND));
+    }
+
+    private static Optional<BlockPos> resolveSafeRememberedLocation(
+            MinecraftServer server, CompoundTag data, String dimKey, String xKey, String yKey, String zKey) {
+        if (!data.contains(dimKey)) {
+            return Optional.empty();
+        }
+        ServerLevel level = server.getLevel(levelKey(data.getString(dimKey)));
+        if (level == null) {
+            return Optional.empty();
+        }
+        BlockPos pos = new BlockPos(data.getInt(xKey), data.getInt(yKey), data.getInt(zKey));
+        return isSafeStandingSpot(level, pos) ? Optional.of(pos) : Optional.empty();
+    }
+
+    private static ResourceKey<Level> levelKey(String locationString) {
+        return ResourceKey.create(Registries.DIMENSION, ResourceLocation.parse(locationString));
     }
 
     /**
@@ -400,55 +430,29 @@ public final class PlayerEventHandler {
     }
 
     /**
-     * A horizontal neighbor of the portal's BASE row (review finding, Jira
-     * 57323): a prior version searched only beside the touched row, so
-     * entering a full-height lit portal with feet in its upper row could
-     * skip a safe landing at the base. Scans straight down the portal's own
-     * column first -- a vanilla Nether portal frame is always a single
-     * vertical column of NETHER_PORTAL blocks, so this always lands on the
-     * lowest one -- then searches beside that base, not the touched block,
-     * for room to stand. Arriving here instead of inside the portal block
-     * is what avoids an immediate bounce back to the island.
-     */
-    private static Vec3 findSafeGroundOutsidePortal(ServerLevel level, BlockPos portalPos) {
-        BlockPos base = portalPos;
-        while (level.getBlockState(base.below()).is(Blocks.NETHER_PORTAL)) {
-            base = base.below();
-        }
-        for (Direction direction : Direction.Plane.HORIZONTAL) {
-            BlockPos candidate = base.relative(direction);
-            if (isSafeStandingSpot(level, candidate)) {
-                return Vec3.atBottomCenterOf(candidate);
-            }
-        }
-        return null;
-    }
-
-    /**
      * A sturdy, non-hazardous top face directly below for actual standing
      * support, plus a real collision check against the player's own
      * bounding box for feet/head clearance -- two per-block
-     * {@code blocksMotion()} checks (a prior version of this check) is too
-     * coarse on both ends: it would accept an open ledge with no floor at
-     * all (a fall), a lava/fire block at any of the three positions (not
-     * itself solid, so it passes blocksMotion() too), or a block whose
-     * actual collision shape only partially fills the space (e.g. a fence,
-     * which blocksMotion() reports as fully solid despite its own hitbox
-     * not spanning the whole block -- a real {@link Level#noCollision}
-     * check against the player's own box is what actually answers "does
-     * this fit", not an approximation of one block's state). It would also
-     * accept a feet/head position that happens to BE a NETHER_PORTAL block
-     * (portals have no collision, so blocksMotion() is false there too) --
-     * explicitly excluded here since standing with your head inside the
-     * portal's own trigger volume isn't "outside" it.
+     * {@code blocksMotion()} checks is too coarse on both ends: it would
+     * accept an open ledge with no floor at all (a fall), a lava/fire
+     * block at any of the three positions (not itself solid, so it passes
+     * blocksMotion() too), or a block whose actual collision shape only
+     * partially fills the space (e.g. a fence, which blocksMotion()
+     * reports as fully solid despite its own hitbox not spanning the whole
+     * block -- a real {@link Level#noCollision} check against the
+     * player's own box is what actually answers "does this fit", not an
+     * approximation of one block's state).
      */
-    private static boolean isSafeStandingSpot(ServerLevel level, BlockPos feet) {
+    public static boolean isSafeStandingSpot(ServerLevel level, BlockPos feet) {
         BlockPos head = feet.above();
         BlockPos floor = feet.below();
         if (isHazardous(level, feet) || isHazardous(level, head) || isHazardous(level, floor)) {
             return false;
         }
         if (level.getBlockState(feet).is(Blocks.NETHER_PORTAL) || level.getBlockState(head).is(Blocks.NETHER_PORTAL)) {
+            return false;
+        }
+        if (level.getBlockState(feet).is(Blocks.END_PORTAL) || level.getBlockState(head).is(Blocks.END_PORTAL)) {
             return false;
         }
         if (!level.getBlockState(floor).isFaceSturdy(level, floor, Direction.UP)) {
@@ -459,18 +463,11 @@ public final class PlayerEventHandler {
 
     /**
      * The actual player standing dimensions ({@link Player#STANDING_DIMENSIONS},
-     * 0.6 wide, 1.8 tall), centered on {@code feet} -- a prior version of
-     * this box was hardcoded as +0.3/+0.7 (only 0.4 blocks wide), narrower
-     * than a real player, which could miss a side obstruction sitting in
-     * the outer 0.1 margin on either side that a real player would still
-     * collide with. Exposed (like the other test-facing methods below) so
-     * the GameTest fixture in its own subpackage can pin the
-     * exact bounds this check uses directly, since a single stock block's
-     * collision shape can't isolate that 0.1-wide margin on its own
-     * (vanilla shapes stay within their own block cell, and the ones thin
-     * enough to sit in that margin -- open trapdoors, levers -- are
-     * themselves narrower than the margin and don't reach it; nothing
-     * stock falls exactly in the gap between the old box and the real one).
+     * 0.6 wide, 1.8 tall), centered on {@code feet}. Exposed so a GameTest
+     * fixture can pin the exact bounds this check uses directly, since a
+     * single stock block's collision shape can't isolate the narrow margin
+     * between a too-narrow hardcoded box and the real player width on its
+     * own.
      */
     public static AABB standingBoundingBox(BlockPos feet) {
         return Player.STANDING_DIMENSIONS.makeBoundingBox(feet.getX() + 0.5, feet.getY(), feet.getZ() + 0.5);

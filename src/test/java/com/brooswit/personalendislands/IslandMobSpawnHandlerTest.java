@@ -24,9 +24,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>The category is passed directly rather than constructing a real
  * Slime/Ghast entity: referencing vanilla's own {@code EntityType}
  * constants touches {@code BuiltInRegistries} at class-load time and
- * fails outside NeoForge's modlauncher boot sequence (same limitation
- * {@code NetherFloorOverworldPresetDatapackContractTest}'s class Javadoc
- * documents for other Minecraft classes). {@link IslandMobSpawnHandler}'s
+ * fails outside NeoForge's modlauncher boot sequence.
+ * {@link IslandMobSpawnHandler}'s
  * own class Javadoc is the authority that vanilla classifies Slime and
  * Ghast as {@code MobCategory.MONSTER} despite neither extending the
  * {@code Monster} class -- this test exercises exactly the category-based
