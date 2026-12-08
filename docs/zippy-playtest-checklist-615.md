@@ -22,39 +22,59 @@ needed.
 
 ## 1. Failed portal-entry retention
 
-A portal-entry attempt that does NOT actually land the player (e.g. the
-destination landing spot is unsafe, or `changeDimension` otherwise fails)
-must leave the player's previously remembered portal untouched -- "latest
-beats earlier" only applies to a travel that actually succeeds
+A portal-entry attempt that does NOT actually land the player must leave
+the player's previously remembered portal untouched -- "latest beats
+earlier" only applies to a travel that actually succeeds
 (`PlayerEventHandler#onPlayerTickPre`'s `rememberLastPortal` call is
 guarded by `changeDimension(...) != null`).
+
+**Correction (John, Story 598 comment 57674 / MINECRAFT-615 comment
+57675):** entry into the island from an Overworld portal is a fixed
+teleport (`IslandGenerator.ORIGIN`) with no safe-spot search of its own,
+so making a second portal's far side "unsafe" does not actually fail
+that entry and would prove nothing -- do not stage that setup.
 
 1. Step through a working Overworld Nether portal once; confirm (via the
    fountain's return behavior, section 3 of the MINECRAFT-614 checklist)
    that this portal is now your remembered return point.
-2. Build a second Overworld Nether portal somewhere else, then make its
-   landing spot unsafe on the destination side (e.g. surround the only
-   open neighbor of its base row with blocks/lava) so entry cannot
-   succeed cleanly.
-3. Attempt to enter the second portal. Then use the fountain to return.
-   Confirm you still land at the FIRST portal from step 1, not the
-   second -- proving a failed/unsuccessful entry never overwrites the
-   remembered portal.
+2. Check whether a precisely scoped, already-existing way to cancel this
+   specific entry exists (e.g. an operator-available command or
+   permission denial that cancels the underlying travel event for this
+   player only, with no other side effect). If one is actually
+   available, use it on a second Overworld Nether portal, then use the
+   fountain to return and confirm you still land at the FIRST portal
+   from step 1, not the second.
+3. If no such precisely scoped cancellation is actually available,
+   **mark this case explicitly "not verified"** rather than staging an
+   unrelated-mechanism workaround (e.g. an unsafe landing spot) or
+   adding any new test harness -- an unverified report here is the
+   correct outcome, not a failure to fix.
 
 ## 2. Safe base-row exit after upper-row entry
 
 Entering a tall lit portal with feet in an upper row must still produce a
-safe landing beside the portal's base row, not the touched row
-(`findSafeGroundOutsidePortal` always scans down to the base first).
+safe landing beside the portal's own BASE row on the fountain's RETURN
+trip through that same portal, not the touched (upper) row
+(`findSafeGroundOutsidePortal` always scans down to the base first, and
+only runs inside `resolveFountainExit` -- the Overworld-to-island entry
+itself is a fixed teleport with no base-row scan at all, so this policy
+is only observable on the way back).
+
+**Correction (John):** verify the fountain's actual return landing
+beside the base of that same Overworld portal -- arrival on the island
+after the entry leg does not exercise this scan at all and is not
+evidence either way.
 
 4. Build a Nether portal frame at least 3 blocks tall so it has a real
    upper row distinct from its base.
 5. Enter the portal with your feet in an upper row (e.g. by approaching
-   from a raised platform), not the base.
-6. Confirm you land safely beside the portal's BASE row on arrival (on
-   your island, after the Overworld->island leg, or back in the
-   Overworld via the fountain), not floating/stuck beside the upper row
-   you actually touched.
+   from a raised platform), not the base -- this is the portal position
+   that gets remembered as your return point (whatever block your feet
+   were actually touching, per `rememberLastPortal`).
+6. On your island, cross the exit fountain to trigger the return. Confirm
+   you land safely beside the BASE row of that SAME Overworld portal (not
+   the upper row you entered through, and not floating/stuck), proving
+   the base-row scan ran on the return leg.
 
 ## 3. Unchanged Nether anchor charge/respawn on fallback
 
@@ -64,18 +84,29 @@ route to the Nether even if the anchor is the player's actual saved
 respawn point (`resolveBedOrOverworldSpawn` only ever reads an Overworld
 bed; see `PlayerEventHandler#isEligibleForBedFallback`).
 
-7. Place and charge a respawn anchor in the Nether (or on your island, if
-   anchors work there) with a known charge level, and use it (sleep is
-   not required for anchors) so it becomes your saved respawn point.
-   Record its exact charge level.
+**Correction (John):** place the anchor in the vanilla Nether (not the
+island), and read its charge and your saved respawn point before and
+after purely by observation -- never by breaking or replacing the
+anchor, which would itself change the thing being measured.
+
+7. In the vanilla Nether, place and charge a respawn anchor to a known
+   charge level, and use it (right-click while it has charge) so it
+   becomes your saved respawn point. Record the exact charge level via
+   non-destructive observation (e.g. F3 debug readout of the block entity
+   state, or the anchor's visual crystal-glow tier) and record your saved
+   respawn dimension/position the same non-destructive way (e.g. the
+   death screen's "you will respawn near..." text, without actually
+   dying).
 8. Ensure you have no valid Overworld bed and no lit Overworld portal
    remembered (clear both, per section 5c of the MINECRAFT-614
    checklist).
 9. Cross the island's fountain portal. Confirm you land at Overworld
    world spawn -- NOT the Nether, and not at the anchor.
-10. Check the anchor's charge level again (e.g. by breaking and
-    re-placing it, or its visual charge state). Confirm it is UNCHANGED
-    from step 7 -- the fallback lookup never consumed it.
+10. Re-observe the anchor's charge level and your saved respawn point the
+    same non-destructive way as step 7, without breaking, replacing, or
+    otherwise interacting with the anchor. Confirm both are UNCHANGED
+    from step 7 -- the fallback lookup never read or consumed the real
+    anchor data.
 
 ## Reporting
 
