@@ -95,21 +95,23 @@ anchor, which would itself change the thing being measured.
    non-destructive observation (the anchor's visual crystal-glow tier,
    or the block entity's `Charges` value from the F3 debug screen /
    `/data get block <x> <y> <z> Charges`). Record your saved respawn
-   point the same read-only way, as an operator, with
-   `/data get entity @s SpawnDimension` and
-   `/data get entity @s SpawnX SpawnY SpawnZ` -- these read the player's
-   own saved-respawn NBT fields directly and never modify them.
+   point the same read-only way, as an operator -- `/data get entity`
+   accepts exactly one NBT path per call, so run these four separately:
+   `/data get entity @s SpawnDimension`, `/data get entity @s SpawnX`,
+   `/data get entity @s SpawnY`, and `/data get entity @s SpawnZ`.
+   These read the player's own saved-respawn NBT fields directly and
+   never modify them.
 8. Ensure you have no valid Overworld bed and no lit Overworld portal
    remembered (clear both, per section 5c of the MINECRAFT-614
    checklist).
 9. Cross the island's fountain portal. Confirm you land at Overworld
    world spawn -- NOT the Nether, and not at the anchor.
-10. Re-run the exact same read-only commands from step 7
-    (`/data get block <x> <y> <z> Charges` and
-    `/data get entity @s SpawnDimension`/`SpawnX`/`SpawnY`/`SpawnZ`),
-    without breaking, replacing, or otherwise interacting with the
-    anchor. Confirm every value is UNCHANGED from step 7 -- the fallback
-    lookup never read or consumed the real anchor data.
+10. Re-run the exact same five read-only commands from step 7
+    (`/data get block <x> <y> <z> Charges`, then the four separate
+    `/data get entity @s SpawnDimension`/`SpawnX`/`SpawnY`/`SpawnZ`
+    calls), without breaking, replacing, or otherwise interacting with
+    the anchor. Confirm every value is UNCHANGED from step 7 -- the
+    fallback lookup never read or consumed the real anchor data.
 
 ## Reporting
 
