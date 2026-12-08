@@ -29,16 +29,28 @@ changed `src/main/resources/data/personalendislands/worldgen/world_preset/nether
 `minecraft:end` to `minecraft:overworld` -- the exact value
 `NetherFloorOverworldPresetDatapackContractTest` asserts.
 
-- **Red run** (broken resource): commit `<FILL IN>`, run
-  `<FILL IN>` -- `./gradlew build` failed on the JUnit assertion;
-  "Compute jar checksum" and "Upload jar artifact" did not execute
-  (GitHub Actions skips every subsequent step by default once a step
-  fails, and this workflow has no `continue-on-error` anywhere); no
-  `personalendislands-jar` artifact was produced for that run.
-- Resource restored to `minecraft:end`.
-- **Green run** (restored): commit `<FILL IN>`, run `<FILL IN>` --
-  `BUILD SUCCESSFUL`, checksum computed, `personalendislands-jar`
-  artifact present. Total hosted duration: `<FILL IN>`.
+- **Baseline green run** (unmodified, confirms the candidate gate works
+  at all before the negative control): commit `1a5514d`, run
+  https://github.com/brooswit-minecraft/personal-end-islands/actions/runs/47970817592
+  -- `success`, 13m15s (02:26:26Z–02:39:41Z UTC), `personalendislands-jar`
+  artifact present (133,029 bytes).
+- **Red run** (broken resource, `minecraft:overworld`): commit `8a967b4`,
+  run https://github.com/brooswit-minecraft/personal-end-islands/actions/runs/47972851996
+  -- `failure`, 10m59s (02:41:23Z–02:52:22Z UTC). `./gradlew build` exited
+  1 at `NetherFloorOverworldPresetDatapackContractTest.endDimensionUsesVanillaEndNoiseSettings()`
+  (confirmed locally first: `39 tests completed, 1 failed`). "Compute jar
+  checksum" and "Upload jar artifact" did not run -- GitHub Actions skips
+  every subsequent step by default once a step fails, and this workflow
+  has no `continue-on-error` anywhere. Confirmed via the Actions API:
+  `{"total_count":0,"artifacts":[]}` for this run -- zero artifacts
+  produced.
+- Resource restored to `minecraft:end` (commit `20f9114`).
+- **Green run** (restored): run
+  https://github.com/brooswit-minecraft/personal-end-islands/actions/runs/47974354449
+  -- `success`, 8m55s (02:52:46Z–03:01:41Z UTC), `personalendislands-jar`
+  artifact present again (133,058 bytes, a different jar -- expected,
+  since `DynamicDimensions`' version-metadata capture step produces a
+  fresh coordinate each run per `build.yml`'s own documented behavior).
 
 ## Coverage disposition for the five named production behaviors (comment 57656)
 
