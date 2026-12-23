@@ -1,0 +1,16 @@
+Personal End Islands ships two libraries inside its jar, both unchanged.
+
+Dynamic Dimensions 0.10.0
+  Copyright (c) 2021-2026 Team Galacticraft
+  License: MIT, see dynamicdimensions-MIT.txt
+  Source: https://github.com/TeamGalacticraft/DynamicDimensions
+  Commit: cb83d221d3b6688dab267bafe496cf34f349846a
+  Built from that source by this project's own build.
+
+Bad Packets 0.8.2
+  By deirn
+  License: Apache License 2.0, see badpackets-Apache-2.0.txt
+  Source: https://github.com/badasintended/badpackets
+  Tag: 0.8.2, commit b08c9f3e947c29f35d7e52286f2fc3ae55daf094
+  The author's own published file, lol.bai:badpackets:neo-0.8.2 from
+  https://maven2.bai.lol. Dynamic Dimensions needs it to run.

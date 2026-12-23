@@ -38,6 +38,8 @@ runs {
     // throwaway world. See RestartCheckGameTests. Run them in this order:
     //   ./gradlew runRestartCheckPrepare
     //   ./gradlew runRestartCheckVerify
+    // With -PpackagedJar they run the finished jar instead of this project's
+    // classes, see below.
     ['prepare', 'verify'].each { phase ->
         create("restartCheck${phase.capitalize()}") {
             runType 'gameTestServer'
@@ -52,6 +54,34 @@ tasks.matching { it.name == 'runRestartCheckPrepare' }.configureEach {
     doFirst {
         // Only ever this run's own world: the path is fixed and git-ignored.
         project.delete(layout.projectDirectory.dir('runs/restart-check/world'))
+    }
+}
+
+// -PpackagedJar: start from the finished jar in the mods folder, the way a
+// player installs it. Our own classes and both libraries come off the class
+// path, so the libraries can only come from inside the jar.
+tasks.matching { it.name in ['runRestartCheckPrepare', 'runRestartCheckVerify'] }.configureEach { run ->
+    def modsFolder = layout.projectDirectory.dir('runs/restart-check/mods')
+    def packaged = project.hasProperty('packagedJar')
+    if (packaged) {
+        dependsOn 'jarJar'
+    }
+    doFirst {
+        project.delete(modsFolder)
+        if (packaged) {
+            project.copy {
+                from tasks.named('jarJar')
+                into modsFolder
+            }
+            def bundled = configurations.jarJar.files*.name
+            def ours = sourceSets.main.output.files
+            run.classpath = project.files(run.classpath.files.findAll { !(it in ours) && !(it.name in bundled) })
+            run.environment 'MOD_CLASSES', ''
+            def left = run.classpath.files.findAll { it.name =~ /dynamicdimensions|badpackets|personalendislands/ }
+            if (left) {
+                throw new GradleException("Still on the class path, so this wouldn't test the jar: ${left}")
+            }
+        }
     }
 }
 
@@ -78,6 +108,13 @@ dependencies {
     implementation "net.neoforged:neoforge:${neo_version}"
     implementation "dev.galacticraft:dynamicdimensions-neoforge:${dynamicdimensions_version}"
 
+    // Shipped inside our jar, so players install one file. Only these two, and
+    // nothing they depend on in turn. Their licenses are in
+    // src/main/resources/META-INF/licenses, and CI fails if anything else ends
+    // up in the jar (scripts/ci/check-jar-contents.py).
+    jarJar "dev.galacticraft:dynamicdimensions-neoforge:${dynamicdimensions_version}"
+    jarJar "lol.bai:badpackets:${badpackets_version}"
+
     // Plain JUnit 5 for src/test -- deliberately separate from the
     // GameTest fixture under src/main/.../gametest: these never boot a
     // server or GameTestServer, no modlauncher/registry bootstrap, no
@@ -86,6 +123,15 @@ dependencies {
     // and John's comment 57458) -- never for anything needing the real engine.
     testImplementation platform('org.junit:junit-bom:5.10.3')
     testImplementation 'org.junit.jupiter:junit-jupiter'
+}
+
+// The jar with the libraries inside is the one to ship, so it gets the plain
+// name. The one without them only exists on the way there.
+tasks.named('jar') {
+    archiveClassifier = 'slim'
+}
+tasks.named('jarJar') {
+    archiveClassifier = ''
 }
 
 tasks.named('test') {
