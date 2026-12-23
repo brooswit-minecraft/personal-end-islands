@@ -74,6 +74,15 @@ jobs:
       - name: Build sandbox jar
         run: ./gradlew jarJar --no-daemon -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
 
+      # Same check as build.yml: this jar carries the two libraries too, so
+      # it isn't uploaded unless its contents are exactly what we expect.
+      - name: Check what is inside the jar
+        run: |
+          python3 scripts/ci/check-jar-contents.py \
+            "$(find build/libs -name '*.jar' ! -name '*-slim.jar')" \
+            "$(find ~/.m2/repository/dev/galacticraft/dynamicdimensions-neoforge -name 'dynamicdimensions-neoforge-${{ steps.dd_version.outputs.version }}.jar')" \
+            "$(find ~/.gradle/caches/modules-2/files-2.1/lol.bai/badpackets -name 'badpackets-neo-*.jar' ! -name '*-sources.jar')"
+
       - name: Compute jar checksum
         run: |
           cd build/libs
