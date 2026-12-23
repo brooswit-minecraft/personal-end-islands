@@ -130,7 +130,9 @@ APIs already exercised by the real compiled jar above.
 
 **What this fixture cannot cover, and still needs a real client/server
 pair:**
-- Actual network join/login (a `FakePlayer` never goes through
+- (No longer true: `TestLogin` now runs the real server login in game tests,
+  and `RestartCheckGameTests` does it across a real server restart. Only the
+  client's half is still uncovered.) Actual network join/login (a `FakePlayer` never goes through
   `PlayerList`'s real connection handshake), so the *first-join* trigger
   itself (`PlayerLoggedInEvent` firing from a genuine client connect) is
   unverified by this fixture.

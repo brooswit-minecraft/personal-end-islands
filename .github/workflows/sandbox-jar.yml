@@ -2,7 +2,7 @@ name: Sandbox jar (compile + package only)
 
 # MINECRAFT-608, John's comment 57450: a checksummed exact-commit jar
 # produced WITHOUT booting Minecraft/GameTest at all -- runs only
-# `./gradlew jar` (compile + package) and uploads a real downloadable
+# `./gradlew jarJar` (compile + package) and uploads a real downloadable
 # artifact, so a preview build is never blocked on (or confused with) the
 # full-game GameTest run build.yml gates releases on. Triggered by a push
 # to this release-candidate branch (GitHub only discovers
@@ -72,11 +72,12 @@ jobs:
       # GameTest. This is the exact split John asked to be proposed: fast
       # checks + artifact upload, independent of the full-game run.
       - name: Build sandbox jar
-        run: ./gradlew jar --no-daemon -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
+        run: ./gradlew jarJar --no-daemon -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
 
       - name: Compute jar checksum
         run: |
           cd build/libs
+          rm -- *-slim.jar # without the libraries, never to be handed out
           sha256sum *.jar | tee personalendislands.jar.sha256
 
       - name: Upload jar artifact

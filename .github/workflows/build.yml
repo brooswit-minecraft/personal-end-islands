@@ -22,6 +22,10 @@ jobs:
       - name: Test GameTest CI guard logic
         run: bash scripts/ci/test-gametest-guard.sh
 
+      # The same for the script that decides what may be inside our jar.
+      - name: Test jar contents check
+        run: python3 scripts/ci/test-check-jar-contents.py
+
       # MINECRAFT-607: same reasoning as the guard test above -- a unit
       # test of the stall-watchdog's own is_stalled() decision, against
       # synthetic now/last-change timestamps, before it's trusted to run
@@ -96,6 +100,16 @@ jobs:
         id: build
         run: ./gradlew build --no-daemon -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
 
+      # Lists every file in the jar we ship and in the two libraries inside
+      # it. Fails on anything that isn't ours, a license notice or one of
+      # those two, or when a library isn't the exact file that went in.
+      - name: Check what is inside the jar
+        run: |
+          python3 scripts/ci/check-jar-contents.py \
+            "$(find build/libs -name '*.jar' ! -name '*-slim.jar')" \
+            "$(find ~/.m2/repository/dev/galacticraft/dynamicdimensions-neoforge -name 'dynamicdimensions-neoforge-${{ steps.dd_version.outputs.version }}.jar')" \
+            "$(find ~/.gradle/caches/modules-2/files-2.1/lol.bai/badpackets -name 'badpackets-neo-*.jar' ! -name '*-sources.jar')"
+
       # Every required game test has to pass. There is no list of allowed
       # failures: scripts/ci/check-gametest-log.sh fails the job on any failing
       # test, a timeout, a crash, too few tests, or a server that never
@@ -108,7 +122,9 @@ jobs:
           runGameTestServer -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
 
       # Two server processes, one after the other, on one throwaway world:
-      # players log out in the first and log back in to the second.
+      # players log out in the first and log back in to the second. Both run
+      # the finished jar from the mods folder, with neither library installed
+      # separately, so this also proves the jar works on its own.
       # Runs even when the step above failed, to show both results at once.
       - name: Restart check, before the restart
         id: restart_prepare
@@ -116,18 +132,19 @@ jobs:
         timeout-minutes: 15
         run: >
           bash scripts/ci/run-gametests.sh restart-prepare 780 4
-          runRestartCheckPrepare -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
+          runRestartCheckPrepare -PpackagedJar -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
 
       - name: Restart check, after the restart
         if: ${{ !cancelled() && steps.restart_prepare.outcome == 'success' }}
         timeout-minutes: 15
         run: >
           bash scripts/ci/run-gametests.sh restart-verify 780 4
-          runRestartCheckVerify -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
+          runRestartCheckVerify -PpackagedJar -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
 
       - name: Compute jar checksum
         run: |
           cd build/libs
+          rm -- *-slim.jar # without the libraries, never to be handed out
           sha256sum *.jar | tee personalendislands.jar.sha256
 
       - name: Upload jar artifact

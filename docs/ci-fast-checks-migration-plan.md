@@ -31,6 +31,12 @@ doesn't force world generation.
 
 ### The 5 that structurally cannot pass here (`IslandGameTests.java`)
 
+**Out of date since the restart fix.** These tests now log players in through
+the real server login, on a connection that stays in memory, so changing
+dimension works and they pass like any other test. The list of known failures
+is gone from build.yml: any failing game test fails the build. The rest of this
+section is kept as the history of why it was there.
+
 `twoPlayersGetSeparateIslands`, `markerSurvivesUnloadAndReload`\*\*,
 `visitorIsAdventureOnForeignIslandAndSurvivalOnLeaving`,
 `fountainEntryRedirectsButUnrelatedTransferDoesNot`,
@@ -108,6 +114,8 @@ The 22 "no automated substitute" methods split into two groups:
    checklist instead of blocking every PR.
 
 ## Proposed smallest migration (not yet executed -- for review)
+
+(Step 1 is settled another way: the tests were made to pass, see above.)
 
 1. Remove the 5 structurally-failing `FakePlayer`-limitation tests and
    their known-failure-set verify step; replace with a Zippy checklist

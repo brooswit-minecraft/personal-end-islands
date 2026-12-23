@@ -29,15 +29,33 @@ needs the same two steps above run first (or a real credentialed pull from
 GitHub Packages, if that becomes available), not a silent fallback to
 whatever happens to already be in a developer's local cache.
 
-## Open question for the team
+## How it ships
 
-Pick one, since vendoring a locally-built jar is not something this task
-can decide unilaterally:
-1. Grant a `read:packages`-scoped GitHub token for the `teamgalacticraft`
-   org so CI/release builds can pull the real published artifact, or
-2. Accept building from the pinned public source (as above) as the
-   permanent approach, and add the two-step build as an explicit CI step
-   rather than relying on a developer's local Maven cache.
+The jar we hand out carries the library inside it, next to Bad Packets, which
+the library needs to run. Players install one file on the server and on every
+client. CI builds the library from the pinned source above on every run, so no
+token is needed.
+
+| Library | Where it comes from | License |
+|---|---|---|
+| Dynamic Dimensions 0.10.0 | the pinned commit above, built by our CI | MIT |
+| Bad Packets 0.8.2 | the author's published file `lol.bai:badpackets:neo-0.8.2` from https://maven2.bai.lol; source at https://github.com/badasintended/badpackets, tag `0.8.2` (`b08c9f3e947c29f35d7e52286f2fc3ae55daf094`) | Apache License 2.0 |
+
+- `build.gradle` lists both under `jarJar`, which copies them in unchanged and
+  adds nothing they depend on in turn. If a player also has a separate copy of
+  either one installed, the loader picks a single version.
+- Credits and license texts are in `META-INF/licenses` inside the jar.
+- `scripts/ci/check-jar-contents.py` lists every file in the jar and in both
+  libraries on each CI run. It fails on anything else in there, such as another
+  jar or native code.
+- The restart check in CI runs that same jar from the mods folder with neither
+  library installed separately.
+- `build/libs` also gets a `-slim` jar without the libraries. It can't start on
+  its own and isn't uploaded.
+
+When you move the pin, also check the Bad Packets version that commit's
+`gradle.properties` asks for, and update `badpackets_version`, the notices in
+`src/main/resources/META-INF/licenses` and this page.
 
 ## Note on a previously-cited build recipe
 

@@ -28,4 +28,4 @@ description = '''${mod_description}'''
     type = "required"
     versionRange = "${dynamicdimensions_version_range}"
     ordering = "AFTER"
-    side = "SERVER"
+    side = "BOTH"
