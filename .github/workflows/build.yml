@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, "claude/scratch-restart-check-*"]
   pull_request:
 
 permissions:
