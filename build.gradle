@@ -33,6 +33,26 @@ runs {
     gameTestServer {
         systemProperty 'forge.enabledGameTestNamespaces', project.mod_id
     }
+
+    // A real restart: two server processes, one after the other, on one
+    // throwaway world. See RestartCheckGameTests. Run them in this order:
+    //   ./gradlew runRestartCheckPrepare
+    //   ./gradlew runRestartCheckVerify
+    ['prepare', 'verify'].each { phase ->
+        create("restartCheck${phase.capitalize()}") {
+            runType 'gameTestServer'
+            workingDirectory = layout.projectDirectory.dir('runs/restart-check')
+            systemProperty 'neoforge.enabledGameTestNamespaces', "${project.mod_id}_restart"
+            systemProperty 'personalendislands.restartCheck', phase
+        }
+    }
+}
+
+tasks.matching { it.name == 'runRestartCheckPrepare' }.configureEach {
+    doFirst {
+        // Only ever this run's own world: the path is fixed and git-ignored.
+        project.delete(layout.projectDirectory.dir('runs/restart-check/world'))
+    }
 }
 
 sourceSets.main.resources { srcDir 'src/generated/resources' }
