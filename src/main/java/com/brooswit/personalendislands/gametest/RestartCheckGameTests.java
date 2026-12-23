@@ -195,7 +195,7 @@ public final class RestartCheckGameTests {
     }
 
     private static Path islandsFolder(MinecraftServer server) {
-        return server.getWorldPath(LevelResource.ROOT).resolve("dimensions").resolve("personalend");
+        return IslandIds.islandsFolder(server.getWorldPath(LevelResource.ROOT));
     }
 
     /** Guards the check itself: leftovers from an earlier run would make the second process pass for nothing. */
