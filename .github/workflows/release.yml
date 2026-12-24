@@ -1,0 +1,78 @@
+name: Release
+
+# On every push to main, works out which version would come next (see changelog.d/README.md). It makes a GitHub
+# release only while distribution.properties says github_releases=enabled, which it doesn't today: then `plan` is
+# the only job that runs, and it can only read. See docs/publishing-setup.md.
+#
+# When releases are on, `build` runs the same build and game tests as every pull request with the release's version,
+# and `publish` hands out that exact tested jar. The tag and the GitHub release are the only record of what
+# shipped: nothing is committed back to main. A pull request can't start this, and neither can a person by hand.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-end-islands-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Work out the next release
+        id: plan
+        run: python3 scripts/plan_release.py
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+
+  # The only job that may write. It doesn't build anything.
+  publish:
+    needs: [plan, build]
+    if: needs.plan.outputs.publish == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Get the tested jar
+        uses: actions/download-artifact@v4
+        with:
+          name: personalendislands-jar
+          path: ${{ runner.temp }}/jar
+
+      - name: Check the plan and the jar again
+        id: check
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          jar=$(python3 scripts/plan_release.py check "$VERSION" "$RUNNER_TEMP/release-notes.md" "$RUNNER_TEMP/jar")
+          echo "jar=$jar" >> "$GITHUB_OUTPUT"
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          JAR: ${{ steps.check.outputs.jar }}
+        run: |
+          gh release create "v$VERSION" "$JAR" --target "$GITHUB_SHA" \
+            --title "Personal End Islands $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
