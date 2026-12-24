@@ -1,0 +1,53 @@
+name: CI
+
+# The quick checks of the release setup. The mod itself is built and tested in build.yml. Nothing here has a
+# credential or can publish.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  release-scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Test release scripts
+        run: python3 -m unittest discover -s scripts
+
+      - name: Show what would be released from here
+        run: python3 scripts/plan_release.py
+
+  # Requires a changelog.d/ file with every change to the mod itself.
+  release-gate:
+    uses: brooswit-factory/release-gate/.github/workflows/gate.yml@v1
+    with:
+      gated-paths: '["^src/"]'
+      version-file: 'gradle.properties'
+
+  # Runs Nexus's own upload action, at the commit nexus-publish.yml uses, against a pretend Nexus on this
+  # machine: first uploads, repeats, lost answers and refusals. No key, no environment, nothing sent.
+  distribution-offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Get the upload action
+        uses: actions/checkout@v4
+        with:
+          repository: Nexus-Mods/upload-action
+          ref: 63b8e77630af2d367f4c5bb27a5f5f926485d427
+          path: nexus-upload-action
+          persist-credentials: false
+      - name: Upload to a pretend Nexus
+        run: python3 scripts/offline_nexus_upload.py nexus-upload-action

@@ -11,3 +11,4 @@ bin/
 .project
 .settings/
 runs/
+__pycache__/

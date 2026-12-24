@@ -4,6 +4,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  # release.yml builds and tests a release here, with the release's own version.
+  workflow_call:
+    inputs:
+      version:
+        description: The version to put in the jar, like 1.2.3
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -11,6 +18,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # 0.0.0 marks a jar that isn't a release, as in gradle.properties.
+      JAR_VERSION: ${{ inputs.version || '0.0.0' }}
     steps:
       - name: Checkout personalendislands
         uses: actions/checkout@v4
@@ -98,7 +108,7 @@ jobs:
 
       - name: Build personalendislands
         id: build
-        run: ./gradlew build --no-daemon -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
+        run: ./gradlew build --no-daemon -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }} "-Pmod_version=$JAR_VERSION"
 
       # Lists every file in the jar we ship and in the two libraries inside
       # it. Fails on anything that isn't ours, a license notice or one of
@@ -110,6 +120,11 @@ jobs:
             "$(find ~/.m2/repository/dev/galacticraft/dynamicdimensions-neoforge -name 'dynamicdimensions-neoforge-${{ steps.dd_version.outputs.version }}.jar')" \
             "$(find ~/.gradle/caches/modules-2/files-2.1/lol.bai/badpackets -name 'badpackets-neo-*.jar' ! -name '*-sources.jar')"
 
+      # The same check a release goes through: the version, Minecraft 1.21.1 only, and no mod a player would
+      # have to install separately.
+      - name: Check the jar could be released
+        run: python3 scripts/plan_release.py jar "$JAR_VERSION" "build/libs/personalendislands-$JAR_VERSION.jar"
+
       # Every required game test has to pass. There is no list of allowed
       # failures: scripts/ci/check-gametest-log.sh fails the job on any failing
       # test, a timeout, a crash, too few tests, or a server that never
@@ -119,7 +134,7 @@ jobs:
         timeout-minutes: 50
         run: >
           bash scripts/ci/run-gametests.sh main 2700 24
-          runGameTestServer -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
+          runGameTestServer -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }} "-Pmod_version=$JAR_VERSION"
 
       # Two server processes, one after the other, on one throwaway world:
       # players log out in the first and log back in to the second. Both run
@@ -132,14 +147,14 @@ jobs:
         timeout-minutes: 15
         run: >
           bash scripts/ci/run-gametests.sh restart-prepare 780 4
-          runRestartCheckPrepare -PpackagedJar -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
+          runRestartCheckPrepare -PpackagedJar -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }} "-Pmod_version=$JAR_VERSION"
 
       - name: Restart check, after the restart
         if: ${{ !cancelled() && steps.restart_prepare.outcome == 'success' }}
         timeout-minutes: 15
         run: >
           bash scripts/ci/run-gametests.sh restart-verify 780 4
-          runRestartCheckVerify -PpackagedJar -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
+          runRestartCheckVerify -PpackagedJar -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }} "-Pmod_version=$JAR_VERSION"
 
       - name: Compute jar checksum
         run: |
