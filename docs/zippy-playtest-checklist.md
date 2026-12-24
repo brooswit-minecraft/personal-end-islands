@@ -62,9 +62,12 @@ fires for a portal built in the Overworld. Combining the old separate
 8. **Fully restart the server process** (not just a relog) -- this
    guarantees a real unload-then-reload disk round trip of the dynamic
    dimension, the one behavior a `FakePlayer`-based GameTest's
-   in-process-only unload/reload can't fully stand in for.
-9. Rejoin as player 1. You will land back in the Overworld, **not**
-   automatically on your island -- that is expected, not a bug.
+   in-process-only unload/reload can't fully stand in for. (CI now restarts
+   a real server too, see `RestartCheckGameTests`.)
+9. Rejoin as player 1. You left from the Overworld, so you will land back
+   there, **not** automatically on your island -- that is expected, not a
+   bug. A player who logged out on an island comes back to that same spot
+   on the island.
 10. Build and light a normal Nether portal **in the Overworld** (not on
     the island -- an island-built portal is not intercepted).
 11. **While still standing in the Overworld, before stepping through

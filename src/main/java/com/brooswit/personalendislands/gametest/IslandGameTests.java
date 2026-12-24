@@ -6,6 +6,7 @@ import com.brooswit.personalendislands.PersonalEndIslandsMod;
 import com.brooswit.personalendislands.PlayerEventHandler;
 import com.mojang.authlib.GameProfile;
 import dev.galacticraft.dynamicdimensions.api.DynamicDimensionRegistry;
+import dev.galacticraft.dynamicdimensions.api.PlayerRemover;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.gametest.framework.GameTest;
@@ -34,7 +35,6 @@ import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.common.util.FakePlayerFactory;
 import net.neoforged.neoforge.event.entity.EntityTravelToDimensionEvent;
 import net.neoforged.neoforge.event.entity.living.FinalizeSpawnEvent;
-import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerRespawnPositionEvent;
 import net.neoforged.neoforge.event.tick.PlayerTickEvent;
 import net.neoforged.neoforge.gametest.GameTestHolder;
@@ -44,20 +44,24 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Drives the real production event handlers ({@link PlayerEventHandler}) with
- * {@link net.neoforged.neoforge.common.util.FakePlayer}s, which carry a real
- * (no-op) {@code Connection} -- so, unlike a bare mock, these exercise the
- * actual cross-dimension teleport path ({@code ServerPlayer#changeDimension})
- * end to end, not just this mod's own bookkeeping.
+ * Drives the real production event handlers ({@link PlayerEventHandler}) in a
+ * running server, with two kinds of player:
  *
- * <p>What this still cannot cover, and needs a real client/server pair
- * instead: genuine network login (this fires {@code PlayerLoggedInEvent}
- * directly, bypassing the connection handshake), anything rendered, sleeping
- * in a real bed, a true process-level restart (only an in-process
- * unload/reload of the dynamic dimension is exercised here), or an actual
- * completed cross-dimension hop via {@code Tomb}/{@code Scroll} item use
- * (see {@code HomePortalItemGameTests} for why those stay at the
- * deterministic-failure/attempt level instead).
+ * <ul>
+ * <li>{@link TestLogin}: a player who goes through the server's own login and
+ * logout code. Every test that logs in or crosses dimensions uses it.</li>
+ * <li>{@link net.neoforged.neoforge.common.util.FakePlayer}: enough for tests
+ * that stay in one dimension. It has no network channel, so it cannot be sent
+ * to another one.</li>
+ * </ul>
+ *
+ * <p>A restart in two separate server processes is covered by
+ * {@link RestartCheckGameTests}.
+ *
+ * <p>What still needs a real client: the login handshake, anything rendered,
+ * sleeping in a real bed, or an actual completed cross-dimension hop via
+ * {@code Tomb}/{@code Scroll} item use (see {@code HomePortalItemGameTests}
+ * for why those stay at the deterministic-failure/attempt level instead).
  */
 @GameTestHolder(PersonalEndIslandsMod.MODID)
 @PrefixGameTestTemplate(false)
@@ -76,9 +80,7 @@ public final class IslandGameTests {
 
     /**
      * Doesn't need a {@link ServerPlayer} or any dimension crossing at all --
-     * just a dynamic dimension and a real {@link FinalizeSpawnEvent} -- so,
-     * unlike the other tests here, this one actually runs to completion in
-     * this environment.
+     * just a dynamic dimension and a real {@link FinalizeSpawnEvent}.
      */
     @GameTest(template = "empty", timeoutTicks = 200)
     public static void hostileMobsSuppressedOnIslandButNotInRealEnd(GameTestHelper helper) {
@@ -147,64 +149,78 @@ public final class IslandGameTests {
 
     @GameTest(template = "empty", timeoutTicks = 200)
     public static void twoPlayersGetSeparateIslands(GameTestHelper helper) {
-        ServerLevel overworld = helper.getLevel();
-        MinecraftServer server = overworld.getServer();
+        MinecraftServer server = helper.getLevel().getServer();
+        // The real End has its own terrain here, so compare it with itself.
+        ServerLevel vanillaEnd = server.getLevel(Level.END);
+        var endAtPlatform = vanillaEnd.getBlockState(IslandGenerator.ORIGIN);
+        var endAtFountain = vanillaEnd.getBlockState(IslandGenerator.EXIT_FOUNTAIN_LOCATION);
 
-        ServerPlayer playerA = newFakePlayer(overworld, "IslandTestA");
-        ServerPlayer playerB = newFakePlayer(overworld, "IslandTestB");
+        try (TestLogin loginA = TestLogin.logIn(server, "IslandTestA");
+             TestLogin loginB = TestLogin.logIn(server, "IslandTestB")) {
+            ServerPlayer playerA = loginA.player();
+            ServerPlayer playerB = loginB.player();
+            var islandA = playerA.level().dimension();
+            var islandB = playerB.level().dimension();
 
-        NeoForge.EVENT_BUS.post(new PlayerEvent.PlayerLoggedInEvent(playerA));
-        NeoForge.EVENT_BUS.post(new PlayerEvent.PlayerLoggedInEvent(playerB));
-
-        var islandA = playerA.level().dimension();
-        var islandB = playerB.level().dimension();
-
-        if (!IslandIds.isIslandDimension(islandA) || !IslandIds.isIslandDimension(islandB)) {
-            throw new GameTestAssertException("First join did not land either player on an island dimension: A=" + islandA.location() + " B=" + islandB.location());
-        }
-        if (islandA.equals(islandB)) {
-            throw new GameTestAssertException("Both players ended up on the same island dimension: " + islandA.location());
-        }
-        if (!IslandIds.ownerOf(islandA).equals(playerA.getUUID()) || !IslandIds.ownerOf(islandB).equals(playerB.getUUID())) {
-            throw new GameTestAssertException("Island dimension id does not decode back to its owner's UUID");
-        }
-        if (server.getLevel(Level.END).getBlockState(IslandGenerator.ORIGIN).is(Blocks.END_STONE)) {
-            throw new GameTestAssertException("Island platform leaked into the real minecraft:the_end");
+            if (!IslandIds.isIslandDimension(islandA) || !IslandIds.isIslandDimension(islandB)) {
+                throw new GameTestAssertException("First join did not land either player on an island dimension: A=" + islandA.location() + " B=" + islandB.location());
+            }
+            if (islandA.equals(islandB)) {
+                throw new GameTestAssertException("Both players ended up on the same island dimension: " + islandA.location());
+            }
+            if (!IslandIds.ownerOf(islandA).equals(playerA.getUUID()) || !IslandIds.ownerOf(islandB).equals(playerB.getUUID())) {
+                throw new GameTestAssertException("Island dimension id does not decode back to its owner's UUID");
+            }
+            if (!playerA.level().getBlockState(IslandGenerator.ORIGIN).is(Blocks.END_STONE)) {
+                throw new GameTestAssertException("First join did not build the island platform");
+            }
+            if (vanillaEnd.getBlockState(IslandGenerator.ORIGIN) != endAtPlatform
+                    || vanillaEnd.getBlockState(IslandGenerator.EXIT_FOUNTAIN_LOCATION) != endAtFountain) {
+                throw new GameTestAssertException("Building an island changed the real minecraft:the_end");
+            }
         }
 
         helper.succeed();
     }
 
+    /**
+     * An island that was closed and opened again inside one server process
+     * keeps its blocks. Each stage waits a few ticks: the library opens and
+     * closes a dimension at the start of the next tick, and closing one while
+     * a block change is still being written can hang the shutdown.
+     */
     @GameTest(template = "empty", timeoutTicks = 400, setupTicks = 1)
     public static void markerSurvivesUnloadAndReload(GameTestHelper helper) {
-        ServerLevel overworld = helper.getLevel();
-        MinecraftServer server = overworld.getServer();
-        ServerPlayer player = newFakePlayer(overworld, "IslandTestRestart");
-
-        NeoForge.EVENT_BUS.post(new PlayerEvent.PlayerLoggedInEvent(player));
-        var islandKey = player.level().dimension();
-        if (!IslandIds.isIslandDimension(islandKey)) {
-            throw new GameTestAssertException("Player was not sent to an island on first join");
-        }
-
+        MinecraftServer server = helper.getLevel().getServer();
+        UUID playerId = UUID.randomUUID();
+        var islandKey = IslandIds.dimensionKey(playerId);
         BlockPos markerPos = IslandGenerator.ORIGIN.offset(0, 5, 0);
-        ServerLevel island = server.getLevel(islandKey);
-        island.setBlockAndUpdate(markerPos, Blocks.GOLD_BLOCK.defaultBlockState());
 
-        boolean unloaded = dev.galacticraft.dynamicdimensions.api.DynamicDimensionRegistry.from(server)
-                .unloadDynamicDimension(islandKey.location(), dev.galacticraft.dynamicdimensions.api.PlayerRemover.DEFAULT);
-        if (!unloaded) {
-            throw new GameTestAssertException("unloadDynamicDimension returned false for " + islandKey.location());
+        try (TestLogin login = TestLogin.logIn(server, "IslandTestReload", playerId)) {
+            if (!login.player().level().dimension().equals(islandKey)) {
+                throw new GameTestAssertException("Player was not sent to their island on first join");
+            }
+            login.player().serverLevel().setBlockAndUpdate(markerPos, Blocks.GOLD_BLOCK.defaultBlockState());
         }
 
         helper.startSequence()
-                .thenExecuteAfter(2, () -> {
-                    NeoForge.EVENT_BUS.post(new PlayerEvent.PlayerLoggedInEvent(player));
-                    var reloadedKey = player.level().dimension();
-                    if (!reloadedKey.equals(islandKey)) {
-                        throw new GameTestAssertException("Reload produced a different dimension id: " + reloadedKey.location() + " vs original " + islandKey.location());
+                .thenExecuteAfter(10, () -> {
+                    if (!DynamicDimensionRegistry.from(server).unloadDynamicDimension(islandKey.location(), PlayerRemover.DEFAULT)) {
+                        throw new GameTestAssertException("unloadDynamicDimension returned false for " + islandKey.location());
                     }
-                    ServerLevel reloadedIsland = server.getLevel(reloadedKey);
+                })
+                .thenExecuteAfter(5, () -> {
+                    if (server.getLevel(islandKey) != null) {
+                        throw new GameTestAssertException("The island was still open after it was unloaded: " + islandKey.location());
+                    }
+                    // Logging in opens the island again; it shows up on the server a tick later.
+                    TestLogin.logIn(server, "IslandTestReload", playerId).close();
+                })
+                .thenExecuteAfter(5, () -> {
+                    ServerLevel reloadedIsland = server.getLevel(islandKey);
+                    if (reloadedIsland == null) {
+                        throw new GameTestAssertException("Logging in again did not open the island: " + islandKey.location());
+                    }
                     if (!reloadedIsland.getBlockState(markerPos).is(Blocks.GOLD_BLOCK)) {
                         throw new GameTestAssertException("Marker block did not survive unload/reload at " + markerPos);
                     }
@@ -215,10 +231,8 @@ public final class IslandGameTests {
     /**
      * Regression check for a since-removed {@code tickCount % 10 != 0}
      * throttle on {@code onPlayerTickPost}: a visitor placed directly on a
-     * foreign island (no dimension crossing needed -- and so, unlike
-     * {@link #visitorIsAdventureOnForeignIslandAndSurvivalOnLeaving}, not
-     * subject to the FakePlayer/changeDimension limitation) must be forced
-     * to Adventure on the very first tick checked, even when that tick
+     * foreign island (no dimension crossing needed) must be forced to
+     * Adventure on the very first tick checked, even when that tick
      * count isn't a multiple of ten. The throttled version of this method
      * would have skipped reconciliation entirely here and failed this
      * assertion.
@@ -258,35 +272,35 @@ public final class IslandGameTests {
     public static void visitorIsAdventureOnForeignIslandAndSurvivalOnLeaving(GameTestHelper helper) {
         ServerLevel overworld = helper.getLevel();
 
-        ServerPlayer owner = newFakePlayer(overworld, "IslandTestOwner");
-        ServerPlayer visitor = newFakePlayer(overworld, "IslandTestVisitor");
+        try (TestLogin ownerLogin = TestLogin.logIn(overworld.getServer(), "IslandTestOwner");
+             TestLogin visitorLogin = TestLogin.logIn(overworld.getServer(), "IslandTestGuest")) {
+            ServerPlayer owner = ownerLogin.player();
+            ServerPlayer visitor = visitorLogin.player();
 
-        NeoForge.EVENT_BUS.post(new PlayerEvent.PlayerLoggedInEvent(owner));
-        NeoForge.EVENT_BUS.post(new PlayerEvent.PlayerLoggedInEvent(visitor));
+            ServerLevel ownerIsland = (ServerLevel) owner.level();
+            visitor.setGameMode(GameType.SURVIVAL);
+            visitor.teleportTo(ownerIsland,
+                    IslandGenerator.ORIGIN.getX() + 0.5, IslandGenerator.ORIGIN.getY() + 1, IslandGenerator.ORIGIN.getZ() + 0.5,
+                    visitor.getYRot(), visitor.getXRot());
 
-        ServerLevel ownerIsland = (ServerLevel) owner.level();
-        visitor.setGameMode(GameType.SURVIVAL);
-        visitor.teleportTo(ownerIsland,
-                IslandGenerator.ORIGIN.getX() + 0.5, IslandGenerator.ORIGIN.getY() + 1, IslandGenerator.ORIGIN.getZ() + 0.5,
-                visitor.getYRot(), visitor.getXRot());
+            if (visitor.level() != ownerIsland) {
+                throw new GameTestAssertException("Visitor did not actually cross into the owner's island level");
+            }
 
-        if (visitor.level() != ownerIsland) {
-            throw new GameTestAssertException("Visitor did not actually cross into the owner's island level");
-        }
+            PlayerEventHandler.onPlayerTickPost(new PlayerTickEvent.Post(visitor));
+            if (visitor.gameMode.getGameModeForPlayer() != GameType.ADVENTURE) {
+                throw new GameTestAssertException("Visitor on a foreign island was not forced to Adventure");
+            }
 
-        PlayerEventHandler.onPlayerTickPost(new PlayerTickEvent.Post(visitor));
-        if (visitor.gameMode.getGameModeForPlayer() != GameType.ADVENTURE) {
-            throw new GameTestAssertException("Visitor on a foreign island was not forced to Adventure");
-        }
+            visitor.teleportTo(overworld, 0.5, overworld.getSeaLevel() + 1, 0.5, visitor.getYRot(), visitor.getXRot());
+            if (visitor.level() != overworld) {
+                throw new GameTestAssertException("Visitor did not actually leave the owner's island level");
+            }
 
-        visitor.teleportTo(overworld, 0.5, overworld.getSeaLevel() + 1, 0.5, visitor.getYRot(), visitor.getXRot());
-        if (visitor.level() != overworld) {
-            throw new GameTestAssertException("Visitor did not actually leave the owner's island level");
-        }
-
-        PlayerEventHandler.onPlayerTickPost(new PlayerTickEvent.Post(visitor));
-        if (visitor.gameMode.getGameModeForPlayer() != GameType.SURVIVAL) {
-            throw new GameTestAssertException("Visitor did not revert to Survival on leaving the foreign island");
+            PlayerEventHandler.onPlayerTickPost(new PlayerTickEvent.Post(visitor));
+            if (visitor.gameMode.getGameModeForPlayer() != GameType.SURVIVAL) {
+                throw new GameTestAssertException("Visitor did not revert to Survival on leaving the foreign island");
+            }
         }
 
         helper.succeed();
@@ -295,43 +309,43 @@ public final class IslandGameTests {
     @GameTest(template = "empty", timeoutTicks = 200)
     public static void fountainEntryRedirectsButUnrelatedTransferDoesNot(GameTestHelper helper) {
         ServerLevel overworld = helper.getLevel();
-        ServerPlayer player = newFakePlayer(overworld, "IslandTestFountain");
+        try (TestLogin login = TestLogin.logIn(overworld.getServer(), "IslandFountain")) {
+            ServerPlayer player = login.player();
+            ServerLevel island = (ServerLevel) player.level();
 
-        NeoForge.EVENT_BUS.post(new PlayerEvent.PlayerLoggedInEvent(player));
-        ServerLevel island = (ServerLevel) player.level();
-
-        // Case 1: standing well away from the fountain -- an unrelated End-ward
-        // transfer (e.g. a command) must travel normally, not be redirected.
-        EntityTravelToDimensionEvent unrelated = new EntityTravelToDimensionEvent(player, Level.END);
-        NeoForge.EVENT_BUS.post(unrelated);
-        if (unrelated.isCanceled()) {
-            throw new GameTestAssertException("An unrelated End-ward transfer away from the fountain was redirected home");
-        }
-
-        // Case 2: find an actual END_PORTAL block placed by the exit fountain
-        // and stand exactly on it -- this must be redirected home, not sent
-        // to the real End.
-        BlockPos portalBlock = null;
-        BlockPos center = IslandGenerator.EXIT_FOUNTAIN_LOCATION;
-        for (BlockPos pos : BlockPos.betweenClosed(center.offset(-3, -1, -3), center.offset(3, 1, 3))) {
-            if (island.getBlockState(pos).is(Blocks.END_PORTAL)) {
-                portalBlock = pos.immutable();
-                break;
+            // Case 1: standing well away from the fountain -- an unrelated End-ward
+            // transfer (e.g. a command) must travel normally, not be redirected.
+            EntityTravelToDimensionEvent unrelated = new EntityTravelToDimensionEvent(player, Level.END);
+            NeoForge.EVENT_BUS.post(unrelated);
+            if (unrelated.isCanceled()) {
+                throw new GameTestAssertException("An unrelated End-ward transfer away from the fountain was redirected home");
             }
-        }
-        if (portalBlock == null) {
-            throw new GameTestAssertException("Could not find any END_PORTAL block near the generated exit fountain at " + center);
-        }
 
-        player.teleportTo(island, portalBlock.getX() + 0.5, portalBlock.getY(), portalBlock.getZ() + 0.5, player.getYRot(), player.getXRot());
+            // Case 2: find an actual END_PORTAL block placed by the exit fountain
+            // and stand exactly on it -- this must be redirected home, not sent
+            // to the real End.
+            BlockPos portalBlock = null;
+            BlockPos center = IslandGenerator.EXIT_FOUNTAIN_LOCATION;
+            for (BlockPos pos : BlockPos.betweenClosed(center.offset(-3, -1, -3), center.offset(3, 1, 3))) {
+                if (island.getBlockState(pos).is(Blocks.END_PORTAL)) {
+                    portalBlock = pos.immutable();
+                    break;
+                }
+            }
+            if (portalBlock == null) {
+                throw new GameTestAssertException("Could not find any END_PORTAL block near the generated exit fountain at " + center);
+            }
 
-        EntityTravelToDimensionEvent realEntry = new EntityTravelToDimensionEvent(player, Level.END);
-        NeoForge.EVENT_BUS.post(realEntry);
-        if (!realEntry.isCanceled()) {
-            throw new GameTestAssertException("Standing on the fountain's END_PORTAL block was not intercepted");
-        }
-        if (player.level().dimension() != Level.OVERWORLD) {
-            throw new GameTestAssertException("Fountain entry did not route the player to the Overworld, landed in " + player.level().dimension().location());
+            player.teleportTo(island, portalBlock.getX() + 0.5, portalBlock.getY(), portalBlock.getZ() + 0.5, player.getYRot(), player.getXRot());
+
+            EntityTravelToDimensionEvent realEntry = new EntityTravelToDimensionEvent(player, Level.END);
+            NeoForge.EVENT_BUS.post(realEntry);
+            if (!realEntry.isCanceled()) {
+                throw new GameTestAssertException("Standing on the fountain's END_PORTAL block was not intercepted");
+            }
+            if (player.level().dimension() != Level.OVERWORLD) {
+                throw new GameTestAssertException("Fountain entry did not route the player to the Overworld, landed in " + player.level().dimension().location());
+            }
         }
 
         helper.succeed();

@@ -1,102 +1,65 @@
 #!/usr/bin/env bash
-# Unit test for the child-JVM exit-value check in
-# .github/workflows/build.yml's "Verify GameTest failures match the known
-# FakePlayer limitation exactly" step (Jira MINECRAFT-606, comment 57391;
-# count dropped from 5 to 4 by MINECRAFT-616's Nether-portal-redirect
-# removal -- see that step's own comment).
-#
-# This exercises ONLY the extraction/validation logic for the child JVM's
-# own "Process '...' finished with non-zero exit value N" line -- not a
-# full CI/gradle run. The real line shape (confirmed from hosted job
-# 145913676707) is:
-#
-#   > Process 'command '/usr/lib/jvm/temurin-21-jdk-amd64/bin/java'' finished with non-zero exit value 4
-#
-# The positive case below (exit value 4, the documented known-failure
-# count) must be ACCEPTED. The negative controls -- an otherwise identical
-# log (same "All dimensions are saved" line, same shape) but with the
-# child's exit value swapped to something else, or with that line entirely
-# absent -- must both be REJECTED. That's what proves this check can
-# actually distinguish a genuine 4-known-failure run from a different
-# child-exit outcome that happens to leave an otherwise-identical-looking
-# log, rather than passing by coincidence.
+# Checks check-gametest-log.sh against small sample logs: one good run, and
+# one sample for each way a run can go wrong. The lines have the same shape as
+# in a real run's log (GitHub run 48109936737).
 set -euo pipefail
 
-# Mirrors the check added to build.yml's Verify step: find the last such
-# line, extract its numeric value, and require it to equal exactly "4".
-check_child_exit_is_4() {
-  local log_file="$1"
-  local line value
-  line=$(grep -E "Process '.*' finished with non-zero exit value [0-9]+" "$log_file" | tail -1 || true)
-  if [ -z "$line" ]; then
-    echo "NO_LINE"
-    return 1
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+COMPLETE='[16:58:15] [Server thread/INFO] [minecraft/GameTestServer]: ========= 24 GAME TESTS COMPLETE IN 6.079 s ======================'
+PASSED='[16:58:15] [Server thread/INFO] [minecraft/GameTestServer]: All 24 required tests passed :)'
+FAILED='[16:58:15] [Server thread/INFO] [minecraft/GameTestServer]: 1 required tests failed :('
+REASON='[16:58:14] [Server thread/ERROR] [minecraft/LogTestReporter]: twoplayersgetseparateislands failed at 1, 2, 3! some reason'
+SAVED='[16:58:21] [Server thread/INFO] [minecraft/MinecraftServer]: ThreadedAnvilChunkStorage: All dimensions are saved'
+
+printf '%s\n' "$COMPLETE" "$PASSED" "$SAVED" > "$TMP/good.log"
+printf '%s\n' "$REASON" "$COMPLETE" "$FAILED" "$SAVED" > "$TMP/one-failure.log"
+printf '%s\n' "$SAVED" > "$TMP/never-finished.log"
+printf '%s\n' "$COMPLETE" "$SAVED" > "$TMP/no-verdict.log"
+printf '%s\n' "$COMPLETE" "$PASSED" > "$TMP/no-clean-shutdown.log"
+: > "$TMP/empty.log"
+
+failures=0
+
+# expect <accept|reject> <what> <log> <gradle exit> <minimum tests>
+expect() {
+  local want="$1" what="$2" got
+  if bash "$HERE/check-gametest-log.sh" "$TMP/$3" "$4" "$5" > "$TMP/output" 2>&1; then
+    got=accept
+  else
+    got=reject
   fi
-  value=$(echo "$line" | sed -E 's/.*exit value ([0-9]+).*/\1/')
-  if [ "$value" != "4" ]; then
-    echo "WRONG_VALUE:$value"
-    return 1
+  if [ "$got" = "$want" ]; then
+    echo "PASS: $what: ${got}ed"
+  else
+    echo "FAIL: $what: expected $want, got $got"
+    cat "$TMP/output"
+    failures=1
   fi
-  echo "OK"
-  return 0
 }
 
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+expect accept "every test passed" good.log 0 24
+expect reject "one required test failed" one-failure.log 1 24
+expect reject "one required test failed, but gradle still exited 0" one-failure.log 0 24
+expect reject "gradle failed after a good looking log" good.log 1 24
+expect reject "time limit hit after a good looking log" good.log 124 24
+expect reject "the process was killed" good.log 137 24
+expect reject "the tests never finished" never-finished.log 0 24
+expect reject "no verdict in the log" no-verdict.log 0 24
+expect reject "the server never shut down cleanly" no-clean-shutdown.log 0 24
+expect reject "fewer tests ran than there should be" good.log 0 25
+expect reject "an empty log" empty.log 0 24
+expect reject "no log at all" missing.log 0 24
 
-cat > "$tmp/positive.log" <<'EOF'
-> Task :runGameTestServer
-[Server thread/INFO]: ThreadedAnvilChunkStorage: All dimensions are saved
-> Process 'command '/usr/lib/jvm/temurin-21-jdk-amd64/bin/java'' finished with non-zero exit value 4
-BUILD FAILED in 3m 8s
-EOF
-
-cat > "$tmp/negative_wrong_value.log" <<'EOF'
-> Task :runGameTestServer
-[Server thread/INFO]: ThreadedAnvilChunkStorage: All dimensions are saved
-> Process 'command '/usr/lib/jvm/temurin-21-jdk-amd64/bin/java'' finished with non-zero exit value 137
-BUILD FAILED in 3m 8s
-EOF
-
-cat > "$tmp/negative_absent.log" <<'EOF'
-> Task :runGameTestServer
-[Server thread/INFO]: ThreadedAnvilChunkStorage: All dimensions are saved
-BUILD FAILED in 3m 8s
-EOF
-
-fail=0
-
-set +e
-pos_result=$(check_child_exit_is_4 "$tmp/positive.log")
-pos_status=$?
-set -e
-if [ "$pos_status" -ne 0 ] || [ "$pos_result" != "OK" ]; then
-  echo "FAIL: expected positive case (exit value 4) to be accepted, got '$pos_result' (status $pos_status)"
-  fail=1
+# A failing run has to say which test broke and why.
+bash "$HERE/check-gametest-log.sh" "$TMP/one-failure.log" 1 24 > "$TMP/output" || true
+if grep -q "twoplayersgetseparateislands failed at" "$TMP/output"; then
+  echo "PASS: the failing test and its reason are shown"
 else
-  echo "PASS: positive case (exit value 4) correctly accepted"
+  echo "FAIL: the failing test and its reason are missing"
+  failures=1
 fi
 
-set +e
-neg1_result=$(check_child_exit_is_4 "$tmp/negative_wrong_value.log")
-neg1_status=$?
-set -e
-if [ "$neg1_status" -eq 0 ]; then
-  echo "FAIL: expected negative control (exit value 137) to be rejected, but it was accepted"
-  fail=1
-else
-  echo "PASS: negative control (exit value 137) correctly rejected ($neg1_result)"
-fi
-
-set +e
-neg2_result=$(check_child_exit_is_4 "$tmp/negative_absent.log")
-neg2_status=$?
-set -e
-if [ "$neg2_status" -eq 0 ]; then
-  echo "FAIL: expected negative control (exit-value line absent) to be rejected, but it was accepted"
-  fail=1
-else
-  echo "PASS: negative control (exit-value line absent) correctly rejected ($neg2_result)"
-fi
-
-exit $fail
+exit $failures

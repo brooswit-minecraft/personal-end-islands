@@ -17,14 +17,14 @@ jobs:
         with:
           persist-credentials: false
 
-      # Fast, no-gradle unit test of the GameTest CI guard's own
-      # child-JVM-exit-value logic (Jira MINECRAFT-606 comment 57391) --
-      # runs against synthetic log fixtures, including a negative control,
-      # so a regression in the guard's own grep/sed is caught immediately
-      # instead of only surfacing ~10+ minutes later inside the real
-      # GameTest step.
+      # Quick checks of the scripts that judge the game tests below, against
+      # small sample logs: a good run, and one sample per way a run goes wrong.
       - name: Test GameTest CI guard logic
         run: bash scripts/ci/test-gametest-guard.sh
+
+      # The same for the script that decides what may be inside our jar.
+      - name: Test jar contents check
+        run: python3 scripts/ci/test-check-jar-contents.py
 
       # MINECRAFT-607: same reasoning as the guard test above -- a unit
       # test of the stall-watchdog's own is_stalled() decision, against
@@ -97,198 +97,54 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Build personalendislands
+        id: build
         run: ./gradlew build --no-daemon -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
 
-      # Several of this fixture's cross-dimension tests cannot complete in
-      # a headless gametest server: FakePlayer's connection has no real
-      # Netty channel, which NeoForge's network-channel negotiation needs
-      # during ServerPlayer#changeDimension. That's a documented limitation
-      # of the test environment (see IslandGameTests.java's class doc), not
-      # a code bug, so this step is allowed to fail -- but the next step
-      # checks that *exactly* the known failure set occurred, nothing more,
-      # so a genuinely new failure still fails the job instead of hiding
-      # behind this continue-on-error.
-      # Jira MINECRAFT-606 comment 57382/57385: a real shutdown-time deadlock
-      # (confirmed via two spaced local jstack/jcmd thread dumps, both stuck
-      # in SectionStorage.readColumn against already-closed storage) was
-      # root-caused to unloadDynamicDimension running in the same tick as a
-      # block-state change that was still asynchronously queuing a
-      # PoiManager.add -- closing that storage while the queued write was
-      # still in flight made it block forever. Fixed by deferring every
-      # test's own unload (and its succeed()/fail()) by a few real ticks
-      # (see NetherFloorSpawnsGameTests#succeedAfterUnload's Javadoc) so
-      # queued POI/chunk I/O has a real chance to drain first.
-      #
-      # That fix resolved the deadlock (a full local run now reaches a real,
-      # clean "All dimensions are saved" and genuinely exits, never hangs),
-      # but total local wall time is now ~31 minutes (16 min of test
-      # execution + ~14 min of shutdown/save), well above this repo's
-      # pre-MINECRAFT-606 baseline of a few minutes -- a real, flagged
-      # performance regression from this slice's own added test volume,
-      # not from this specific deadlock fix. timeout-minutes below is sized
-      # with real margin over that observed total, per John's explicit
-      # instruction not to cut it close to the observed number.
-      #
-      # Packaging guard (comment 57387, tightened per comment 57389/57390):
-      # piping through `tee` and gating only on "GAME TESTS COMPLETE" being
-      # present in the log is NOT sufficient on its own -- a timeout/kill
-      # landing after that line is logged but before shutdown actually
-      # finishes could leave a log that still looks complete. `PIPESTATUS[0]`
-      # captures the real exit code of the inner `timeout`-wrapped gradle
-      # invocation so the next step can check it against the one real,
-      # confirmed-expected value for "runGameTestServer completed with
-      # exactly the 4 documented known failures" (MINECRAFT-616: dropped
-      # from 5 to 4 -- see the next step's own comment) -- NOT 124 specifically
-      # (that was only ever the one bad value we'd previously observed from
-      # a timeout kill), but an explicit allowlist of the single good value.
-      #
-      # That expected value is `1`, confirmed from a real passing CI run
-      # (run 47596214703, head bb688599): Gradle's own CLI always exits `1`
-      # on "BUILD FAILED" regardless of how many tests failed -- NOT the
-      # failure count (4, MINECRAFT-616; was 5) as originally guessed. The next step now hard-
-      # fails on ANY other exit code (124/timeout-kill, 0/unexpected full
-      # pass, 137/143 signal kills, JVM crash codes, etc.), not just 124,
-      # and additionally still requires the real "All dimensions are saved"
-      # shutdown-completion line, not just "GAME TESTS COMPLETE".
-      # MINECRAFT-607, John's comment 57599: detect lack of progress based
-      # on healthy run timings and capture a JVM thread dump before
-      # failing -- the safety cap (2700s), the exact-failure-set
-      # verification below, the clean-shutdown check and the JAR gates are
-      # all unchanged; this only adds diagnostic evidence ahead of the
-      # existing kill, it does not shorten the cap or retry anything.
-      # gametest-stall-watchdog.sh polls gametest-output.log in the
-      # background for the whole run and is killed once gradle exits
-      # (success, known failures, or outer-timeout kill) either way.
-      - name: Run GameTest fixture
-        continue-on-error: true
+      # Lists every file in the jar we ship and in the two libraries inside
+      # it. Fails on anything that isn't ours, a license notice or one of
+      # those two, or when a library isn't the exact file that went in.
+      - name: Check what is inside the jar
+        run: |
+          python3 scripts/ci/check-jar-contents.py \
+            "$(find build/libs -name '*.jar' ! -name '*-slim.jar')" \
+            "$(find ~/.m2/repository/dev/galacticraft/dynamicdimensions-neoforge -name 'dynamicdimensions-neoforge-${{ steps.dd_version.outputs.version }}.jar')" \
+            "$(find ~/.gradle/caches/modules-2/files-2.1/lol.bai/badpackets -name 'badpackets-neo-*.jar' ! -name '*-sources.jar')"
+
+      # Every required game test has to pass. There is no list of allowed
+      # failures: scripts/ci/check-gametest-log.sh fails the job on any failing
+      # test, a timeout, a crash, too few tests, or a server that never
+      # finished saving. While a run is quiet for too long, a watchdog collects
+      # thread dumps, because this server has hung during shutdown before.
+      - name: Game tests
         timeout-minutes: 50
-        shell: bash
-        run: |
-          set +e
-          : > gametest-output.log
-          bash scripts/ci/gametest-stall-watchdog.sh gametest-output.log gametest-stall-dump.log &
-          WATCHDOG_PID=$!
-          timeout 2700 ./gradlew runGameTestServer --no-daemon -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }} 2>&1 | tee -a gametest-output.log
-          echo "gradle_exit=${PIPESTATUS[0]}" > gametest-exit.env
-          kill "$WATCHDOG_PID" 2>/dev/null || true
-          cat gametest-exit.env
+        run: >
+          bash scripts/ci/run-gametests.sh main 2700 24
+          runGameTestServer -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
 
-      - name: Verify GameTest failures match the known FakePlayer limitation exactly
-        run: |
-          GRADLE_EXIT=$(cut -d= -f2 gametest-exit.env 2>/dev/null)
+      # Two server processes, one after the other, on one throwaway world:
+      # players log out in the first and log back in to the second. Both run
+      # the finished jar from the mods folder, with neither library installed
+      # separately, so this also proves the jar works on its own.
+      # Runs even when the step above failed, to show both results at once.
+      - name: Restart check, before the restart
+        id: restart_prepare
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: >
+          bash scripts/ci/run-gametests.sh restart-prepare 780 4
+          runRestartCheckPrepare -PpackagedJar -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
 
-          # Explicit allowlist: the ONLY exit code this step accepts is `1`,
-          # confirmed (run 47596214703, head bb688599) as Gradle's own
-          # "BUILD FAILED" exit code when runGameTestServer completes with
-          # required test failures -- the same `1` regardless of how many
-          # tests failed (NOT the failure count, 4, which was never a real
-          # Gradle exit-code convention; it's the known-failure-name/
-          # signature check below that actually proves the count and
-          # identity of the failures). Anything else -- 124 (the inner
-          # `timeout` killing it), 0 (an unexpected full pass, which would
-          # also mean our known FakePlayer-limitation failures mysteriously
-          # vanished), 137/143 (SIGKILL/SIGTERM, e.g. an OOM-kill), any JVM
-          # crash code, or any other value -- hard-fails here instead of
-          # falling through unguarded to the log-content checks below.
-          if [ "$GRADLE_EXIT" != "1" ]; then
-            echo "Gradle's own exit code was '$GRADLE_EXIT', not the one confirmed-expected value '1' for a completed run with the documented known test failures."
-            echo "124 = killed by the 2700s inner timeout. 0 = unexpectedly no test failures at all. Anything else is an abnormal/kill exit (signal, OOM, JVM crash, etc)."
-            echo "A log that merely LOOKS complete is never trusted on its own -- this is a hard failure regardless of log contents."
-            exit 1
-          fi
-
-          if ! grep -q "GAME TESTS COMPLETE" gametest-output.log; then
-            echo "GameTest run did not complete at all -- see gametest-output artifact."
-            exit 1
-          fi
-
-          if ! grep -q "All dimensions are saved" gametest-output.log; then
-            echo "GameTest fixture reported GAME TESTS COMPLETE but never reached a real, clean shutdown"
-            echo "(no 'ThreadedAnvilChunkStorage: All dimensions are saved' line) -- a partial or killed run"
-            echo "must never be treated as a pass just because test results were already logged."
-            exit 1
-          fi
-
-          # Comment 57391: the OUTER gradle exit code (checked above) is
-          # necessary but not sufficient on its own -- Gradle itself exits
-          # `1` for MANY distinct failure reasons, including both the
-          # expected "4 known GameTest failures" case (MINECRAFT-616: dropped
-          # from 5 to 4 -- the private-island Nether portal redirect, and its
-          # one dedicated known-failure GameTest netherportalinoverworldtargetsownisland,
-          # are both removed) AND various abnormal child-process crashes/
-          # kills, so checking only the outer exit code can't actually
-          # distinguish a legitimate 4-failure run from some other bad run
-          # that also happens to make Gradle exit `1`.
-          # The real, distinguishing signal is the INNER forked test JVM's
-          # own exit value, which Gradle logs verbatim (confirmed from a
-          # real hosted job, 145913676707) as:
-          #   > Process 'command '.../bin/java'' finished with non-zero exit value 5
-          # (that example predates MINECRAFT-616's count drop; the value
-          # itself is the inner JVM's real exit code either way). Require
-          # that exact line, with exit value exactly `4` (the current
-          # documented known-failure count) -- not just any non-zero value,
-          # and not merely absent. See scripts/ci/test-gametest-guard.sh
-          # for a unit test of this exact extraction logic, including
-          # negative controls for a different exit value and a missing line.
-          CHILD_EXIT_LINE=$(grep -E "Process '.*' finished with non-zero exit value [0-9]+" gametest-output.log | tail -1)
-          if [ -z "$CHILD_EXIT_LINE" ]; then
-            echo "Could not find the inner GameTest JVM's own 'finished with non-zero exit value N' line in the log --"
-            echo "cannot confirm the child process itself exited with the expected known-failure-count value."
-            exit 1
-          fi
-          CHILD_EXIT_VALUE=$(echo "$CHILD_EXIT_LINE" | sed -E 's/.*exit value ([0-9]+).*/\1/')
-          if [ "$CHILD_EXIT_VALUE" != "4" ]; then
-            echo "Inner GameTest JVM exited with value '$CHILD_EXIT_VALUE', not the expected '4' (exactly 4 known failures)."
-            echo "Line: $CHILD_EXIT_LINE"
-            exit 1
-          fi
-
-          EXPECTED=$(printf '%s\n' \
-            fountainentryredirectsbutunrelatedtransferdoesnot \
-            markersurvivesunloadandreload \
-            twoplayersgetseparateislands \
-            visitorisadventureonforeignislandandsurvivalonleaving \
-            | sort)
-
-          ACTUAL=$(sed -n '/required tests failed/,/====/p' gametest-output.log \
-            | grep -E -- '- [a-z]+$' \
-            | sed -E 's/.*- //' \
-            | sort)
-
-          if [ "$ACTUAL" != "$EXPECTED" ]; then
-            echo "Failed-test set does not exactly match the known, documented FakePlayer limitation."
-            echo "--- expected ---"
-            echo "$EXPECTED"
-            echo "--- actual ---"
-            echo "$ACTUAL"
-            exit 1
-          fi
-
-          # A name match alone isn't enough: a test with an allowed name
-          # could fail for a completely different, genuinely new reason.
-          # Require the exact known null-channel signature on that same
-          # test's own failure line.
-          SIGNATURE='Cannot invoke "io\.netty\.channel\.Channel\.attr\(io\.netty\.util\.AttributeKey\)" because the return value of "net\.minecraft\.network\.Connection\.channel\(\)" is null'
-          for TEST in $EXPECTED; do
-            LINE=$(grep -E "LogTestReporter\]: ${TEST} failed at" gametest-output.log)
-            if [ -z "$LINE" ]; then
-              echo "Could not find a failure line for expected test: $TEST"
-              exit 1
-            fi
-            if ! echo "$LINE" | grep -qE "$SIGNATURE"; then
-              echo "Test '$TEST' failed for a DIFFERENT reason than the known FakePlayer null-channel limitation:"
-              echo "$LINE"
-              exit 1
-            fi
-          done
-
-          echo "Failed-test set matches the known FakePlayer limitation exactly, each with the exact known null-channel signature -- no new or unexpected failures:"
-          echo "$ACTUAL"
-          echo "Shutdown completed cleanly (All dimensions are saved), outer gradle_exit=$GRADLE_EXIT (expected 1), and the inner GameTest JVM itself exited with value $CHILD_EXIT_VALUE (expected 4)."
+      - name: Restart check, after the restart
+        if: ${{ !cancelled() && steps.restart_prepare.outcome == 'success' }}
+        timeout-minutes: 15
+        run: >
+          bash scripts/ci/run-gametests.sh restart-verify 780 4
+          runRestartCheckVerify -PpackagedJar -Pdynamicdimensions_version=${{ steps.dd_version.outputs.version }}
 
       - name: Compute jar checksum
         run: |
           cd build/libs
+          rm -- *-slim.jar # without the libraries, never to be handed out
           sha256sum *.jar | tee personalendislands.jar.sha256
 
       - name: Upload jar artifact
@@ -305,6 +161,4 @@ jobs:
         with:
           name: gametest-output
           path: |
-            gametest-output.log
-            gametest-exit.env
-            gametest-stall-dump.log
+            gametest-*.log

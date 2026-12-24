@@ -17,9 +17,8 @@
 # Usage: gametest-stall-watchdog.sh <log-file> <dump-file> [poll-seconds] [stall-threshold-seconds]
 #
 # Intended to be started in the background (`&`) by the CI step, then
-# killed once the foreground `timeout ... gradlew runGameTestServer`
-# invocation exits (success, known failure set, or outer-timeout kill) --
-# see the "Run GameTest fixture" step in .github/workflows/build.yml.
+# killed once the foreground `timeout ... gradlew` invocation exits
+# (success, failure, or outer-timeout kill) -- see run-gametests.sh.
 set -uo pipefail
 
 # --- Pure, directly testable decision: given how long it's been since the
